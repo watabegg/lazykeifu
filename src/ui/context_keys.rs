@@ -3,7 +3,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
-pub fn line(app: &App) -> Line<'static> {
+pub fn line(app: &App, width: usize) -> Line<'static> {
     let focus = app.workspace.focus;
     let keys: &[(&str, &str)] = if let Some(slot) = app.workspace.tabs.slot(focus) {
         match slot {
@@ -132,7 +132,12 @@ pub fn line(app: &App) -> Line<'static> {
         }
     };
     let mut spans = Vec::new();
+    let mut used = 0;
     for (i, (key, label)) in keys.iter().enumerate() {
+        used += key.len() + 1 + super::graph_view::display_width(label) + if i > 0 { 3 } else { 0 };
+        if used > width {
+            break;
+        }
         if i > 0 {
             spans.push(Span::styled(" · ", Style::default().fg(Color::DarkGray)));
         }

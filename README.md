@@ -44,7 +44,7 @@ Press `Space` to stage files, then press `c` in the Files panel to open the comm
 | `2` | Switch to Files |
 | `3` | Switch to Branches |
 | `4` | Switch to Graph |
-| `5` | Switch to Stashes |
+| `5` | Focus and expand Stashes (count shown in the title) |
 | `6` | Switch to Commit Detail |
 | `Tab` | Cycle panel focus |
 | `[` / `]` | Switch tabs |

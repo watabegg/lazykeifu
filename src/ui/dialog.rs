@@ -197,7 +197,7 @@ mod tests {
                 BranchInfoPopup::new(&branches, Some("main")).render(area, &mut buffer);
                 let row: String = (0..width).map(|x| buffer[(x, 1)].symbol()).collect();
                 assert!(row.starts_with("│▶ main ↔ "), "{row}");
-                assert!(row.contains("..."), "{row}");
+                assert!(row.contains('…'), "{row}");
                 assert_eq!(buffer[(width - 1, 1)].symbol(), "│", "{row}");
             }
         }

@@ -42,8 +42,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
     let header = Rect::new(area.x, area.y, area.width, 1);
-    let body = Rect::new(area.x, area.y + 1, area.width, area.height - 3);
-    let footer = Rect::new(area.x, body.bottom(), area.width, 2);
+    let body = Rect::new(area.x, area.y + 1, area.width, area.height - 2);
+    let footer = Rect::new(area.x, body.bottom(), area.width, 1);
     app.layout.status_bar = footer;
     app.workspace.status_rect = header;
     let focus = app.workspace.focus;
@@ -81,7 +81,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             .split(body);
         // Stable proportions: repository contents and tabs must not move pane boundaries.
         let file_height = body.height / 2;
-        let stash_height = (body.height / 5).max(3);
+        let stash_height = if focus == Panel::Stashes {
+            (body.height / 4).max(4)
+        } else {
+            3
+        };
         let left = Layout::vertical([
             Constraint::Length(file_height),
             Constraint::Min(4),
@@ -124,7 +128,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Some(count) => crate::trf!("{count} changed", count = count),
         None => crate::tr!("changes present").to_owned(),
     };
-    let operation = crate::git::recovery::kind(&app.repo.repo)
+    let recovery = crate::git::recovery::kind(&app.repo.repo);
+    let operation = recovery
         .map(|k| {
             format!(
                 " · {}",
@@ -139,11 +144,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             )
         })
         .unwrap_or_default();
-    let busy = if app.workspace.busy() || app.is_pushing() {
-        crate::tr!(" · running Git…")
-    } else {
-        ""
-    };
+    let busy = app.workspace.busy() || app.is_pushing();
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
@@ -153,10 +154,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Span::styled(format!(" / {branch}"), Style::default().fg(Color::Cyan)),
             Span::styled(
                 crate::trf!(
-                    " · {status}{operation}{busy}",
+                    " · {status}{operation}",
                     status = status,
-                    operation = operation,
-                    busy = busy
+                    operation = operation
                 ),
                 Style::default().fg(if operation.is_empty() {
                     Color::Gray
@@ -240,7 +240,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     crate::tr!("No tags"),
                 ][slot];
                 frame.render_widget(
-                    Paragraph::new(empty).style(Style::default().fg(Color::Gray)),
+                    Paragraph::new(format!(" {empty}")).style(Style::default().fg(Color::Gray)),
                     rect.inner(ratatui::layout::Margin::new(1, 1)),
                 );
             }
@@ -278,10 +278,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .iter()
         .map(|entry| ListItem::new(format!("{} {}", entry.selector, entry.message)))
         .collect();
+    // A one-row list scrolls to the selection. Fill the viewport again on expansion.
+    let visible = app.workspace.stash_rect.height.saturating_sub(2) as usize;
+    let offset = app.workspace.stash_state.offset_mut();
+    *offset = (*offset).min(stashes.len().saturating_sub(visible));
     frame.render_stateful_widget(
         List::new(stashes)
             .block(pane_block(
-                &crate::trf!("5 {stashes}", stashes = crate::tr!("Stashes")),
+                &crate::trf!(
+                    "5 {stashes} ({count})",
+                    stashes = crate::tr!("Stashes"),
+                    count = app.workspace.stashes.len()
+                ),
                 focus == Panel::Stashes,
             ))
             .highlight_style(selection_style(focus == Panel::Stashes))
@@ -295,7 +303,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
     if app.workspace.stashes.is_empty() {
         frame.render_widget(
-            Paragraph::new(crate::tr!("No stashes")).style(Style::default().fg(Color::Gray)),
+            Paragraph::new(format!(" {}", crate::tr!("No stashes")))
+                .style(Style::default().fg(Color::Gray)),
             app.workspace
                 .stash_rect
                 .inner(ratatui::layout::Margin::new(1, 1)),
@@ -385,47 +394,57 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             },
         );
     }
-    let context = super::context_keys::line(app);
-    let recovery_hint = match crate::git::recovery::kind(&app.repo.repo) {
-        Some(crate::git::recovery::Kind::Merge) => Some(crate::tr!("MERGE")),
-        Some(crate::git::recovery::Kind::Rebase) => Some(crate::tr!("REBASE")),
-        Some(crate::git::recovery::Kind::CherryPick) => Some(crate::tr!("CHERRY-PICK")),
-        Some(crate::git::recovery::Kind::Revert) => Some(crate::tr!("REVERT")),
-        None => None,
+    let help = format!("? {}", crate::tr!("help"));
+    let both = format!("@ {} · {help}", crate::tr!("extras"));
+    let right = if both.width() <= footer.width as usize {
+        both
+    } else {
+        help
     };
-    let message = if let Some(kind) = recovery_hint {
-        crate::trf!(
-            "{kind}: m {continue_label} / {abort} · e {edit_conflict} · {message}",
-            kind = kind,
+    let left_width = (footer.width as usize).saturating_sub(right.width() + 1);
+    let notice = if busy {
+        Some(
+            app.get_message()
+                .unwrap_or(crate::tr!("running Git…"))
+                .to_owned(),
+        )
+    } else if let Some(kind) = recovery {
+        let mut hint = crate::trf!(
+            "{kind}: m {continue_label} / {abort} · e {edit_conflict}",
+            kind = match kind {
+                crate::git::recovery::Kind::Merge => crate::tr!("MERGE"),
+                crate::git::recovery::Kind::Rebase => crate::tr!("REBASE"),
+                crate::git::recovery::Kind::CherryPick => crate::tr!("CHERRY-PICK"),
+                crate::git::recovery::Kind::Revert => crate::tr!("REVERT"),
+            },
             continue_label = crate::tr!("continue"),
             abort = crate::tr!("abort"),
-            edit_conflict = crate::tr!("edit conflict"),
-            message = app.get_message().unwrap_or(crate::tr!("? help"))
-        )
-    } else {
+            edit_conflict = crate::tr!("edit conflict")
+        );
         if let Some(message) = app.get_message() {
-            message.to_string()
-        } else {
-            crate::trf!(
-                "Tab / h / l {focus} · 2 {files} · 3 {refs} · 4 {graph} · 5 {stash} · 6 {detail} · @ {extras} · ? {help}",
-                focus = crate::tr!("focus"),
-                files = crate::tr!("files"),
-                refs = crate::tr!("refs"),
-                graph = crate::tr!("graph"),
-                stash = crate::tr!("stash"),
-                detail = crate::tr!("detail"),
-                extras = crate::tr!("extras"),
-                help = crate::tr!("help")
-            )
+            hint.push_str(" · ");
+            hint.push_str(message);
         }
+        Some(hint)
+    } else {
+        app.get_message().map(str::to_owned)
+    };
+    let gray = Style::default().fg(Color::Gray);
+    let left = match notice {
+        Some(text) => Line::styled(
+            super::graph_view::truncate_with_ellipsis(&text, left_width),
+            gray,
+        ),
+        None => super::context_keys::line(app, left_width),
     };
     frame.render_widget(
-        Paragraph::new(vec![
-            context,
-            Line::styled(message, Style::default().fg(Color::Gray)),
-        ]),
-        footer,
+        left,
+        Rect {
+            width: left_width as u16,
+            ..footer
+        },
     );
+    frame.render_widget(Line::styled(right, gray).right_aligned(), footer);
     if matches!(app.mode, AppMode::GitMenu(_)) {
         crate::git_actions::draw(frame, app);
     }
@@ -552,28 +571,36 @@ fn draw_files(frame: &mut Frame, app: &mut App) {
     } else {
         Color::Yellow
     };
-    let mut header = vec![
-        Span::styled(
-            context,
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" · "),
-    ];
-    if let Some(stats) = &app.workspace.stats {
-        header.extend(
-            super::patch::totals(
-                Some(app.workspace.files.len()),
-                stats.total_insertions,
-                stats.total_deletions,
-            )
-            .spans,
-        );
+    let totals = if let Some(stats) = &app.workspace.stats {
+        super::patch::totals(
+            Some(app.workspace.files.len()),
+            stats.total_insertions,
+            stats.total_deletions,
+        )
     } else {
-        header.push(Span::raw(crate::trf!(
+        Line::raw(crate::trf!(
             "{count} files",
             count = app.workspace.files.len()
-        )));
-    }
+        ))
+    };
+    let available = (rect.width as usize).saturating_sub(3 + totals.width());
+    let separator = if context.width() + 3 <= available {
+        " · "
+    } else {
+        " "
+    };
+    let mut header = vec![
+        Span::raw(" "),
+        Span::styled(
+            super::graph_view::truncate_with_ellipsis(
+                &context,
+                available.saturating_sub(separator.width()),
+            ),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(separator),
+    ];
+    header.extend(totals.spans);
     frame.render_widget(pane_block("", focused), rect);
     frame.render_widget(
         Paragraph::new(Line::from(header)),
@@ -698,7 +725,7 @@ fn draw_files(frame: &mut Frame, app: &mut App) {
             crate::tr!("Clean working tree")
         };
         frame.render_widget(
-            Paragraph::new(text).style(Style::default().fg(Color::Gray)),
+            Paragraph::new(format!(" {text}")).style(Style::default().fg(Color::Gray)),
             list_rect,
         );
     }

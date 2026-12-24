@@ -33,6 +33,16 @@ def run():
             assert tui.state()['layout']['detail'][3] >= 7
             assert tui.state()['layout']['files'][3] >= 6
             assert tui.state()['layout']['files'][2] == 48
+            assert '6 Commit Detail' in closed and '5 Stashes (0)' in closed
+            assert tui.state()['layout']['stashes'][3] == 3
+            tui.keys('5')
+            tui.screen()
+            assert tui.state()['layout']['stashes'][3] > 3
+            tui.keys('4')
+            footer = tui.screen(69, 24).splitlines()[-1]
+            assert footer.rstrip().endswith('@ extras · ? help'), footer
+            assert footer.split('@ extras')[0].rstrip() == 'Space branch · o commit · Enter diff', footer
+            assert tui.screen(20, 12).splitlines()[-1].endswith('? help')
             # Moving through panels never reveals a hidden preview.
             tui.keys('4 <tab>')
             assert tui.state()['workspace_focus'] == 'CommitDetail'

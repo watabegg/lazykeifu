@@ -74,14 +74,14 @@ impl CommitDetailWidget {
     pub fn estimated_height(&self, inner_width: u16) -> u16 {
         Paragraph::new(self.commit_lines.clone())
             .wrap(Wrap { trim: false })
-            .line_count(inner_width.max(1))
+            .line_count(inner_width.saturating_sub(1).max(1))
             .min(u16::MAX as usize) as u16
     }
 
     fn metadata_label(text: &str) -> Span<'static> {
         let padding = 8usize.saturating_sub(text.width());
         Span::styled(
-            format!(" {text}{}", " ".repeat(padding)),
+            format!("{text}{}", " ".repeat(padding)),
             Style::default().fg(Color::DarkGray),
         )
     }
@@ -101,13 +101,13 @@ impl CommitDetailWidget {
         // Handle uncommitted changes node
         if node.is_uncommitted {
             let mut lines = vec![Line::styled(
-                crate::tr!(" Uncommitted Changes"),
+                crate::tr!("Uncommitted Changes"),
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
             )];
             lines.push(Line::styled(
-                crate::tr!(" Working tree + index · untracked included"),
+                crate::tr!("Working tree + index · untracked included"),
                 Style::default().fg(Color::DarkGray),
             ));
             return lines;
@@ -126,7 +126,6 @@ impl CommitDetailWidget {
         let (short, rest) = full_hash.split_at(7.min(full_hash.len()));
         let mut lines = vec![
             Line::from(vec![
-                Span::raw(" "),
                 Span::styled(
                     short.to_string(),
                     Style::default()
@@ -184,7 +183,7 @@ impl CommitDetailWidget {
 
         // Message
         for line in commit.full_message.lines() {
-            lines.push(Line::from(Span::raw(format!(" {}", line))));
+            lines.push(Line::from(Span::raw(line.to_owned())));
         }
 
         lines
@@ -198,7 +197,8 @@ impl Widget for CommitDetailWidget {
             return;
         }
 
-        let block = super::pane_block(crate::tr!("Commit Detail"), self.focused);
+        let block = super::pane_block(crate::tr!("6 Commit Detail"), self.focused)
+            .padding(ratatui::widgets::Padding::left(1));
 
         let max_scroll = self
             .estimated_height(area.width.saturating_sub(2))

@@ -25,7 +25,7 @@ def run():
             tui.keys('4 <end>')
             assert tui.state()['history_count'] == 500
             assert tui.state()['history_has_more']
-            assert 'Ctrl-l log' in tui.screen()
+            assert 'Ctrl-l log' in tui.screen(width=160)
             selected = tui.state()['selected_commit']
             tui.keys('<c-l> <enter>')
             assert tui.state()['history_count'] == 1000

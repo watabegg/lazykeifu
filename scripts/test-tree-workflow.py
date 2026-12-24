@@ -24,19 +24,19 @@ def run():
             screen = tui.screen()
             assert '▾ src/' in screen and 'nested/' in screen, screen
             assert tui.state()['workspace_file'] is None
-            assert 'fold' in screen.splitlines()[-2]
+            assert 'fold' in screen.splitlines()[-1]
             tui.keys('<enter>'); screen = tui.screen()
             assert '▸ src/' in screen and 'nested/' not in '\n'.join(line[:tui.state()['layout']['files'][2]] for line in screen.splitlines()), screen
             tui.keys('R'); assert '▸ src/' in tui.screen()
             assert not git(root, 'diff', '--cached', '--name-only').stdout.strip()
             tui.keys('<enter> j'); tui.loaded()
             assert tui.state()['workspace_file'] == 'src/a', tui.state()
-            assert 'Space stage' in tui.screen().splitlines()[-2]
+            assert 'Space stage' in tui.screen().splitlines()[-1]
             tui.keys('<space>'); tui.loaded()
             assert git(root, 'diff', '--cached', '--name-only').stdout.strip() == 'src/a'
             tui.keys('<enter>'); tui.loaded()
             assert '+changed-src/a' in tui.screen()
-            assert 'unstage hunk' in tui.screen().splitlines()[-2]
+            assert 'unstage hunk' in tui.screen().splitlines()[-1]
             tui.keys('<esc> k <enter>')
             assert 'nested/' not in '\n'.join(line[:tui.state()['layout']['files'][2]] for line in tui.screen().splitlines())
             assert git(root, 'diff', '--cached', '--name-only').stdout.strip() == 'src/a'
@@ -45,7 +45,7 @@ def run():
             tui.request(cmd='mouse', kind='click', x=8, y=y)
             assert 'nested/' in tui.screen()
             assert tui.state()['workspace_file'] is None
-            tui.keys('4'); assert 'revert' in tui.screen().splitlines()[-2]
+            tui.keys('4'); assert 'revert' in tui.screen().splitlines()[-1]
             tui.keys('<left>'); assert tui.state()['workspace_focus'] == 'Stashes'
             tui.keys('2 a a'); tui.loaded()
             assert not git(root, 'diff', '--cached', '--name-only').stdout.strip()

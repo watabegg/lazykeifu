@@ -3455,7 +3455,7 @@ mod tests {
                     .iter()
                     .map(|cell| cell.symbol())
                     .collect();
-                assert!(screen.contains("... ↔ origin"), "{screen}");
+                assert!(screen.contains("… ↔ origin"), "{screen}");
             }
         }
     }

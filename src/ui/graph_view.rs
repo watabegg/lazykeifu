@@ -20,7 +20,7 @@ use super::{render_placeholder_block, MIN_WIDGET_HEIGHT, MIN_WIDGET_WIDTH};
 
 const ROW_SELECTION_BG: Color = Color::Rgb(40, 44, 62);
 const MAX_REF_LABEL_WIDTH: usize = 40;
-const MIN_COMMIT_MESSAGE_WIDTH: usize = 20;
+const MIN_BRANCH_NAME_WIDTH: usize = 10;
 const ABBREVIATED_LABEL_OVERHEAD: usize = 5;
 
 fn with_row_selection(style: Style, is_row_selected: bool) -> Style {
@@ -183,7 +183,9 @@ fn optimize_branch_display(
     }
     let mut suffix = truncate_with_ellipsis(
         &branch.remote_suffix,
-        max_width.saturating_sub(2 + display_width(&count) + display_width(&branch.name).min(4)),
+        max_width.saturating_sub(
+            2 + display_width(&count) + display_width(&branch.name).min(MIN_BRANCH_NAME_WIDTH),
+        ),
     );
     suffix.push_str(&count);
 
@@ -228,14 +230,12 @@ fn truncate_to_width(s: &str, max_width: usize) -> String {
 
 /// Truncate by terminal columns without splitting a Unicode character.
 pub(super) fn truncate_with_ellipsis(s: &str, max_width: usize) -> String {
-    if display_width(s) <= max_width {
+    if max_width == 0 {
+        String::new()
+    } else if display_width(s) <= max_width {
         s.to_string()
     } else {
-        format!(
-            "{}{}",
-            truncate_to_width(s, max_width.saturating_sub(3)),
-            ".".repeat(max_width.min(3))
-        )
+        format!("{}…", truncate_to_width(s, max_width - 1))
     }
 }
 
@@ -249,7 +249,7 @@ fn compute_right_side_visibility(remaining_for_content: usize) -> (bool, bool, b
     const WIDTH_AUTHOR_ONLY: usize = 11; // "  author   "
 
     // Ensure minimum space for branch + commit message before showing right-side info
-    const CONTENT_MIN_WIDTH: usize = 50;
+    const CONTENT_MIN_WIDTH: usize = 66;
     let available = remaining_for_content.saturating_sub(CONTENT_MIN_WIDTH);
 
     if available >= WIDTH_DATE_AUTHOR_HASH {
@@ -271,7 +271,7 @@ fn abbreviate_ref_label(
     close: char,
 ) -> String {
     const TAIL_LEN: usize = 5;
-    const ELLIPSIS: &str = "...";
+    const ELLIPSIS: &str = "…";
 
     let suffix = if extra_count > 0 {
         format!(" +{}", extra_count)
@@ -287,42 +287,31 @@ fn abbreviate_ref_label(
         return format!("{}{}{}{}", open, name, suffix, close);
     }
 
-    // Find "/" position to preserve prefix
-    let slash_pos = name.find('/');
-
-    // Split into prefix and rest
-    let (prefix, rest) = match slash_pos {
-        Some(pos) => (&name[..=pos], &name[pos + 1..]),
-        None => ("", name),
-    };
-
-    let prefix_width = display_width(prefix);
-    let ellipsis_width = display_width(ELLIPSIS);
-
-    // Get last TAIL_LEN characters from rest
-    let rest_chars: Vec<char> = rest.chars().collect();
-    let tail: String = if rest_chars.len() > TAIL_LEN {
-        rest_chars[rest_chars.len() - TAIL_LEN..].iter().collect()
+    // Get last TAIL_LEN characters from the name
+    let chars: Vec<char> = name.chars().collect();
+    let tail: String = if chars.len() > TAIL_LEN {
+        let mut start = chars.len() - TAIL_LEN;
+        if chars[start] == VS16 {
+            start -= 1;
+        }
+        chars[start..].iter().collect()
     } else {
-        rest.to_string()
+        name.to_string()
     };
     let tail_width = display_width(&tail);
 
     // Calculate available width for head portion
-    let head_available = available.saturating_sub(prefix_width + ellipsis_width + tail_width);
+    let head_available = available.saturating_sub(display_width(ELLIPSIS) + tail_width);
 
     if head_available == 0 {
         // Not enough space for head, just show truncated name
-        let truncated = truncate_to_width(name, available.saturating_sub(3));
-        return format!("{}{}...{}{}", open, truncated, suffix, close);
+        let truncated = truncate_with_ellipsis(name, available);
+        return format!("{}{}{}{}", open, truncated, suffix, close);
     }
 
-    let head = truncate_to_width(rest, head_available);
+    let head = truncate_to_width(name, head_available);
 
-    format!(
-        "{}{}{}{}{}{}{}",
-        open, prefix, head, ELLIPSIS, tail, suffix, close
-    )
+    format!("{}{}{}{}{}{}", open, head, ELLIPSIS, tail, suffix, close)
 }
 
 fn optimize_tag_display(
@@ -504,26 +493,22 @@ fn render_graph_line<'a>(
     let (show_date, show_author, show_hash, right_width) =
         compute_right_side_visibility(remaining_for_content);
     let content_width = remaining_for_content.saturating_sub(right_width);
-    let tag_count_width = if node.tag_names.len() > 1 {
-        display_width(&format!(" +{}", node.tag_names.len() - 1))
-    } else {
-        0
+    // Include brackets, the +N count and the following space in each reservation.
+    let reserve = |count: usize, name_width: usize| match count {
+        0 => 0,
+        1 => name_width + 3,
+        n => name_width + 5 + (n - 1).to_string().len(),
     };
-    // Leave room for an abbreviated tag and its separator alongside a branch label.
-    let reserved_tag_width = if node.tag_names.is_empty() {
-        0
-    } else {
-        ABBREVIATED_LABEL_OVERHEAD + tag_count_width + 1
-    };
-    // Without metadata, prioritize keeping branch labels usable even in very narrow panes.
-    let max_branch_width = if right_width == 0 {
-        content_width.saturating_sub(1)
-    } else {
-        content_width
-            .saturating_sub(MIN_COMMIT_MESSAGE_WIDTH)
-            .saturating_sub(reserved_tag_width)
-            .saturating_sub(1)
-    };
+    let branch_min = reserve(node.branch_labels.len(), MIN_BRANCH_NAME_WIDTH);
+    let tag_min = reserve(node.tag_names.len(), 7);
+    let message_width = display_width(&commit.message)
+        .min(content_width.saturating_sub(branch_min + tag_min))
+        .max(1);
+    let ref_width = content_width.saturating_sub(message_width);
+    let max_branch_width = ref_width
+        .saturating_sub(tag_min)
+        .max(branch_min.min(ref_width))
+        .saturating_sub(1);
     // Render the grouped labels used for navigation and the branch popup.
     let branch_display = optimize_branch_display(
         &node.branch_labels,
@@ -536,7 +521,7 @@ fn render_graph_line<'a>(
 
     // === Right-aligned: date author hash (fixed width) ===
     let date = commit.timestamp.format("%Y-%m-%d").to_string(); // 10 chars
-    let author = truncate_to_width(&commit.author_name, 8);
+    let author = truncate_with_ellipsis(&commit.author_name, 8);
     let author_formatted = format!("{}{}", author, " ".repeat(8 - display_width(&author)));
     let hash = truncate_to_width(&commit.short_id, 7);
     let hash_formatted = format!("{:<7}", hash); // fixed 7 chars
@@ -548,9 +533,8 @@ fn render_graph_line<'a>(
         .sum::<usize>()
         + if !branch_display.is_empty() { 1 } else { 0 };
 
-    let max_tag_width = content_width
+    let max_tag_width = ref_width
         .saturating_sub(branch_width)
-        .saturating_sub(MIN_COMMIT_MESSAGE_WIDTH)
         .saturating_sub(1)
         .min(MAX_REF_LABEL_WIDTH);
     let tag_display = optimize_tag_display(&node.tag_names, max_tag_width, is_selected);
@@ -587,7 +571,7 @@ fn render_graph_line<'a>(
         left_width += 1;
     }
 
-    let message = truncate_to_width(&commit.message, available_for_message);
+    let message = truncate_with_ellipsis(&commit.message, available_for_message);
     let message_width = display_width(&message);
     spans.push(Span::styled(message, msg_style));
     left_width += message_width;
@@ -730,7 +714,7 @@ mod tests {
             let label = &result[0].0;
 
             assert!(label.starts_with("[feature/"), "{label}");
-            assert!(label.contains("..."), "{label}");
+            assert!(label.contains('…'), "{label}");
             assert!(label.ends_with("12345 ↔ origin +1]"), "{label}");
             assert!(display_width(label) <= MAX_REF_LABEL_WIDTH, "{label}");
         }
@@ -752,7 +736,7 @@ mod tests {
             optimize_branch_display(&branches, MAX_REF_LABEL_WIDTH, true, 0, Some("main"), true);
         let label = &rendered[0].0;
         assert!(label.starts_with("[main ↔ origin"), "{label}");
-        assert!(label.ends_with("... +1]"), "{label}");
+        assert!(label.ends_with("… +1]"), "{label}");
         assert!(display_width(label) <= MAX_REF_LABEL_WIDTH, "{label}");
     }
 
@@ -781,7 +765,7 @@ mod tests {
         let long_name = "a-very-very-very-long-release-tag-name-2024".to_string();
         let result = optimize_tag_display(&[long_name], MAX_REF_LABEL_WIDTH, false);
         assert_eq!(result.len(), 1);
-        assert!(result[0].0.len() <= 40);
+        assert_eq!(display_width(&result[0].0), 40);
         assert!(result[0].0.starts_with('('));
         assert!(result[0].0.ends_with(')'));
     }
@@ -831,6 +815,56 @@ mod tests {
 
     fn column_of(text: &str, value: &str) -> Option<usize> {
         text.find(value).map(|index| display_width(&text[..index]))
+    }
+
+    #[test]
+    fn compact_graph_keeps_release_subject_and_marks_truncation() {
+        let mut node = commit_node();
+        node.branch_labels = labels(&["main".into(), "origin/main".into()]);
+        node.tag_names = vec!["lazykeifu-very-long-release-v0.1.6".into()];
+        node.is_head = true;
+        let subject = "chore(release): v0.1.6";
+        node.commit.as_mut().unwrap().message = subject.into();
+        for width in [50, 92] {
+            let line = rendered_line(&node, width);
+            assert!(
+                line.contains("◉") && line.contains("[main") && line.contains(subject),
+                "{line}"
+            );
+            assert!(
+                line.contains('…') && display_width(&line) <= width,
+                "{line}"
+            );
+        }
+        node.commit.as_mut().unwrap().message = "日本語❤️".repeat(20);
+        let line = rendered_line(&node, 50);
+        assert!(line.trim_end().ends_with('…'), "{line}");
+        assert!(display_width(&line) <= 50);
+        assert_eq!(truncate_with_ellipsis("心❤️日本", 5), "心❤️…");
+        assert_eq!(truncate_with_ellipsis("心❤️日本", 4), "心…");
+    }
+
+    #[test]
+    fn metadata_disappears_in_priority_order() {
+        let node = commit_node();
+        let date = node
+            .commit
+            .as_ref()
+            .unwrap()
+            .timestamp
+            .format("%Y-%m-%d")
+            .to_string();
+        for (width, hash, day, author) in [
+            (110, true, true, true),
+            (94, false, true, true),
+            (84, false, false, true),
+            (70, false, false, false),
+        ] {
+            let line = rendered_line(&node, width);
+            assert_eq!(line.contains("aaaaaaa"), hash);
+            assert_eq!(line.contains(&date), day);
+            assert_eq!(line.contains("Reviewer"), author);
+        }
     }
 
     #[test]
