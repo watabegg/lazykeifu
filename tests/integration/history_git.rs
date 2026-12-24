@@ -144,7 +144,7 @@ fn tags_and_renames_do_not_overwrite_existing_refs() {
     };
     assert!(rename.execute(&r, "existing").is_err());
     rename.execute(&r, "renamed").unwrap();
-    assert_eq!(r.head().unwrap().shorthand(), Some("renamed"));
+    assert_eq!(r.head().unwrap().shorthand().ok(), Some("renamed"));
     assert!(r.find_reference("refs/heads/main").is_err());
 }
 #[test]
@@ -155,6 +155,6 @@ fn initial_commit_can_be_reworded_without_staging() {
     history::amend(&r, &original, "root reworded", true).unwrap();
     let commit = r.head().unwrap().peel_to_commit().unwrap();
     assert_eq!(commit.parent_count(), 0);
-    assert_ne!(commit.id(), Oid::zero());
+    assert_ne!(commit.id(), Oid::ZERO_SHA1);
     assert_eq!(fs::read_to_string(t.path().join("file")).unwrap(), "base\n");
 }

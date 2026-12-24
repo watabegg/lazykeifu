@@ -39,7 +39,7 @@ impl CommitOperation {
         Ok(Self {
             kind,
             oid,
-            subject: commit.summary().unwrap_or("").to_owned(),
+            subject: commit.summary().ok().flatten().unwrap_or("").to_owned(),
             branch: head
                 .name()
                 .context(crate::tr!("Branch name is not UTF-8"))?
@@ -66,7 +66,7 @@ impl CommitOperation {
     pub fn command(&self, repo: &Repository) -> Result<Command> {
         let head = repo.head()?;
         if repo.state() != RepositoryState::Clean
-            || head.name() != Some(self.branch.as_str())
+            || head.name().ok() != Some(self.branch.as_str())
             || head.target() != Some(self.head)
         {
             bail!(crate::tr!(

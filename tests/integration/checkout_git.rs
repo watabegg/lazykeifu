@@ -126,7 +126,7 @@ fn remote_checkout_uses_the_same_stash_flow() {
         .unwrap()
         .execute(&repo, Some(Changes::Stash))
         .unwrap();
-    assert_eq!(repo.head().unwrap().shorthand(), Some("remote-topic"));
+    assert_eq!(repo.head().unwrap().shorthand().ok(), Some("remote-topic"));
     assert_eq!(git(&root, &["stash", "list"]).lines().count(), 1);
 }
 

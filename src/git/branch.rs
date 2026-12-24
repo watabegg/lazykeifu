@@ -32,7 +32,7 @@ impl BranchInfo {
                         && repo
                             .head()
                             .ok()
-                            .and_then(|h| h.shorthand().map(|s| s == name))
+                            .and_then(|h| h.shorthand().ok().map(|s| s == name))
                             .unwrap_or(false);
 
                     let upstream = branch
@@ -65,8 +65,9 @@ impl BranchInfo {
                             is_remote: true,
                             remote_name: reference
                                 .name()
+                                .ok()
                                 .and_then(|name| repo.branch_remote_name(name).ok())
-                                .and_then(|name| name.as_str().map(str::to_string))
+                                .and_then(|name| name.as_str().ok().map(str::to_string))
                                 // Remote-tracking refs can outlive their remote configuration.
                                 .or_else(|| {
                                     name.split_once('/').map(|(remote, _)| remote.to_string())

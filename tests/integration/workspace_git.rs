@@ -150,7 +150,7 @@ fn remote_tracking_checkout_supports_non_origin_and_dirty_changes_are_preserved(
     repo.reference("refs/remotes/team/topic", old, true, "fixture")
         .unwrap();
     checkout_remote_branch(&repo, "team/topic").unwrap();
-    assert_eq!(repo.head().unwrap().shorthand(), Some("topic"));
+    assert_eq!(repo.head().unwrap().shorthand().ok(), Some("topic"));
     assert_eq!(
         repo.find_branch("topic", git2::BranchType::Local)
             .unwrap()
@@ -165,7 +165,7 @@ fn remote_tracking_checkout_supports_non_origin_and_dirty_changes_are_preserved(
     commit(&repo);
     fs::write(temp.path().join("a"), "dirty").unwrap();
     assert!(checkout_branch(&repo, "main").is_err());
-    assert_eq!(repo.head().unwrap().shorthand(), Some("topic"));
+    assert_eq!(repo.head().unwrap().shorthand().ok(), Some("topic"));
     assert_eq!(fs::read_to_string(temp.path().join("a")).unwrap(), "dirty");
 }
 

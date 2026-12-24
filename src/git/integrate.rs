@@ -87,7 +87,7 @@ impl Integration {
             .ok()
             .and_then(|r| r.peel_to_commit().ok());
         if repo.state() != RepositoryState::Clean
-            || head.name() != Some(self.current_ref.as_str())
+            || head.name().ok() != Some(self.current_ref.as_str())
             || head.target() != Some(self.current_oid)
             || target.map(|c| c.id()) != Some(self.target_oid)
         {

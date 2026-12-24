@@ -277,7 +277,7 @@ impl App {
                                 "HEAD@{selector} {oid} {message}",
                                 selector = format!("{{{i}}}"),
                                 oid = &e.id_new().to_string()[..7],
-                                message = e.message().unwrap_or("")
+                                message = e.message().ok().flatten().unwrap_or("")
                             ),
                             Choice::ResetMenu(e.id_new()),
                         )

@@ -23,7 +23,7 @@ crossterm = "0.28"
 # Git
 # Fetch, pull and push run the git CLI, so libgit2 needs no HTTPS or SSH (and
 # no OpenSSL build).
-git2 = { version = "0.19", default-features = false }
+git2 = { version = "0.21", default-features = false }
 
 # CLI
 clap = { version = "4.5", features = ["derive"] }

@@ -38,7 +38,12 @@ pub fn list(repo: &Repository) -> Result<Vec<StashEntry>> {
         .map(|(index, entry)| StashEntry {
             selector: format!("stash@{{{index}}}"),
             oid: entry.id_new(),
-            message: entry.message().unwrap_or("(stash)").to_owned(),
+            message: entry
+                .message()
+                .ok()
+                .flatten()
+                .unwrap_or("(stash)")
+                .to_owned(),
         })
         .collect())
 }

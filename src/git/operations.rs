@@ -188,7 +188,7 @@ pub fn push_branch(repo_path: &str, branch: &str) -> Result<()> {
 
 pub fn ensure_current_branch(repo: &Repository, branch: &str) -> Result<()> {
     let head = repo.head().context(crate::tr!("No current branch"))?;
-    if !head.is_branch() || head.shorthand() != Some(branch) {
+    if !head.is_branch() || head.shorthand().ok() != Some(branch) {
         bail!(crate::tr!(
             "Current branch changed; close this dialog and try again"
         ));
@@ -387,7 +387,7 @@ mod tests {
 
         let oid = create_commit(&repo, "add staged.txt").unwrap();
         let commit = repo.find_commit(oid).unwrap();
-        assert_eq!(commit.message(), Some("add staged.txt"));
+        assert_eq!(commit.message().ok(), Some("add staged.txt"));
         let tree = commit.tree().unwrap();
         assert!(tree.get_name("staged.txt").is_some());
         assert!(tree.get_name("unstaged.txt").is_none());

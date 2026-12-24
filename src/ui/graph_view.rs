@@ -643,7 +643,7 @@ mod tests {
                 is_remote: name.starts_with("origin/"),
                 remote_name: name.starts_with("origin/").then(|| "origin".to_string()),
                 upstream: None,
-                tip_oid: git2::Oid::zero(),
+                tip_oid: git2::Oid::ZERO_SHA1,
             })
             .collect();
         group_branch_labels(&branches.iter().collect::<Vec<_>>())

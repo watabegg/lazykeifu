@@ -13,7 +13,7 @@ impl TagInfo {
 
         for reference in repo.references_glob("refs/tags/*")? {
             let reference = reference?;
-            let Some(name) = reference.shorthand() else {
+            let Ok(name) = reference.shorthand() else {
                 continue;
             };
             // Skip tags that don't resolve to a commit (e.g. tags pointing

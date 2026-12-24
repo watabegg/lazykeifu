@@ -125,7 +125,7 @@ impl GitRepository {
         self.repo
             .head()
             .ok()
-            .and_then(|h| h.shorthand().map(|s| s.to_string()))
+            .and_then(|h| h.shorthand().ok().map(|s| s.to_string()))
     }
 
     /// Get the current HEAD commit OID

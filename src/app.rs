@@ -1577,7 +1577,7 @@ impl App {
                     .repo
                     .head()
                     .ok()
-                    .and_then(|h| h.shorthand().map(str::to_owned))
+                    .and_then(|h| h.shorthand().ok().map(str::to_owned))
                 {
                     if action == Action::Push {
                         self.mode = AppMode::Confirm {
