@@ -1132,8 +1132,10 @@ impl App {
     pub fn get_message(&self) -> Option<&str> {
         const MESSAGE_TIMEOUT_SECS: u64 = 5;
 
-        // Keep progress visible while a Git operation is running
-        if self.is_fetching() || self.is_pushing() || self.workspace.busy() {
+        // Keep progress visible while a Git operation is running. A silent
+        // auto-fetch has none, and must not bring back an expired message.
+        let fetching = self.is_fetching() && !self.fetch_silent;
+        if fetching || self.is_pushing() || self.workspace.busy() {
             return self.message.as_deref();
         }
 
@@ -1394,6 +1396,7 @@ impl App {
     }
 
     pub(crate) fn clear_message(&mut self) {
+        self.redraw = true;
         self.message = None;
         self.message_time = None;
     }
@@ -3575,6 +3578,20 @@ mod tests {
         assert!(app.uncommitted_cache_key.is_some());
         assert!(app.cached_diff().is_some());
         assert!(!app.is_diff_loading());
+    }
+
+    #[test]
+    fn silent_fetch_does_not_bring_back_an_expired_message() {
+        let (_dir, repo) = init_repo();
+        let mut app = make_app_from_repo(repo);
+        app.set_message("old");
+        app.message_time = Instant::now().checked_sub(Duration::from_secs(6));
+        let (_tx, rx) = mpsc::channel();
+        app.fetch_receiver = Some(rx);
+        app.fetch_silent = true;
+        assert_eq!(app.get_message(), None);
+        app.fetch_silent = false;
+        assert_eq!(app.get_message(), Some("old"));
     }
 
     #[test]
