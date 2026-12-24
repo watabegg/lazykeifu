@@ -84,7 +84,7 @@ cargo install lazykeifu --locked
 または
 
 ```bash
-mise use -g cargo:lazykeifu@0.1.4
+mise use -g cargo:lazykeifu@0.1.7
 ```
 
 ソースビルドを行うには、Rust/Cargo と Git に加え、libgit2 と Oniguruma をビルドするための C コンパイラが必要です。mise を利用する場合も cargo バックエンドでビルドされるため、バイナリが直接ダウンロードされるわけではありません。また、mise では公開からの経過期間ポリシーによって最新版が `latest` から除外される場合があるため、バージョンを固定して指定します。
