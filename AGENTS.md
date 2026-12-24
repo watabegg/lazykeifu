@@ -7,6 +7,8 @@ lazykeifu is a Rust TUI (ratatui + crossterm) that visualizes Git commit graphs.
 ```bash
 cargo build
 cargo test --locked
+cargo test --locked --lib app::                       # unit tests of one module
+cargo test --locked --test integration network_git::  # one file in tests/integration/
 cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --check
 ```

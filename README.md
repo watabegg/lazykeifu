@@ -87,7 +87,7 @@ Ensure `~/.local/bin` is in your `PATH`.
 
 ### Building from Source
 
-Alternatively, install from source using Cargo or mise. Source builds require Git, Rust/Cargo, and native build tools including `make` and `Perl` (required to compile the bundled OpenSSL dependency).
+Alternatively, install from source using Cargo or mise. Source builds require Git, Rust/Cargo, and a C compiler (for libgit2 and Oniguruma).
 
 Via Cargo:
 ```sh
