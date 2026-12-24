@@ -18,7 +18,7 @@ def run():
         (root/'a').write_text('worktree-only-a\n')
         config=base/'config';(config/'lazykeifu').mkdir(parents=True)
         (config/'lazykeifu/config.toml').write_text('[refresh]\nauto_fetch=false\nauto_refresh=false\n')
-        tui=Tui(root,config,stdin_pipe=True)
+        tui=Tui(root,config)
         try:
             tui.keys('c'); tui.loaded(); screen=tui.screen()
             assert 'Staged · 2 files' in screen and 'Body (optional)' in screen,screen

@@ -27,7 +27,7 @@ def init(root):
 
 
 class Tui:
-    def __init__(self, root, config, slow_diff=False, env_overrides=None, stdin_pipe=False, cli_args=()):
+    def __init__(self, root, config, slow_diff=False, env_overrides=None, cli_args=()):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             self.port = sock.getsockname()[1]
@@ -51,8 +51,9 @@ class Tui:
         # otherwise clears hit-test rectangles between debug requests.
         extra_args = ' '.join(shlex.quote(str(arg)) for arg in cli_args)
         command = f'stty rows 32 cols 120; exec {shlex.quote(str(BINARY))} {extra_args} --debug-listen 127.0.0.1:{self.port} --log-file {shlex.quote(str(config.parent / "tui-test.log"))}'
+        # `script` turns end-of-input into a Ctrl-d key press, so keep stdin open.
         self.proc = subprocess.Popen(['script', '-qec', command, '/dev/null'], cwd=root, env=env,
-                                     stdin=subprocess.PIPE if stdin_pipe else subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             self.wait(lambda: self.state()['mode'] == 'normal')
         except BaseException:

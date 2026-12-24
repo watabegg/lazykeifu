@@ -40,7 +40,7 @@ def run():
         (config / 'lazykeifu/config.toml').write_text('[refresh]\nauto_fetch=false\n')
         evidence = Path(os.environ.get('LAZYKEIFU_TEST_ARTIFACTS', str(base / 'evidence')))
         evidence.mkdir(parents=True, exist_ok=True)
-        tui = Tui(root, config, stdin_pipe=True)
+        tui = Tui(root, config)
         try:
             tui.keys('4 <home>')
             tui.loaded()

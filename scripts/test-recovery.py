@@ -65,7 +65,7 @@ else:
             root = base / ('rebase' if rebase else 'merge')
             file, original = conflict(root, rebase)
             name = 'rebase' if rebase else 'merge'
-            tui = Tui(root, config, env_overrides=env, stdin_pipe=True)
+            tui = Tui(root, config, env_overrides=env)
             try:
                 tui.loaded()
                 assert f'{name.upper()}: m continue' in tui.screen()
