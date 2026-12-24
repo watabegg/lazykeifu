@@ -549,20 +549,22 @@ pub fn build_graph(
 
                 if uncommitted_lane > head_lane {
                     // Uncommitted lane is to the right - draw horizontal line and curve up (╯)
-                    for col in (head_cell_idx + 1)..uncommitted_cell_idx {
-                        if nodes[head_idx].cells[col] == CellType::Empty {
-                            nodes[head_idx].cells[col] =
-                                CellType::Horizontal(UNCOMMITTED_COLOR_INDEX);
+                    for cell in
+                        &mut nodes[head_idx].cells[(head_cell_idx + 1)..uncommitted_cell_idx]
+                    {
+                        if *cell == CellType::Empty {
+                            *cell = CellType::Horizontal(UNCOMMITTED_COLOR_INDEX);
                         }
                     }
                     nodes[head_idx].cells[uncommitted_cell_idx] =
                         CellType::MergeLeft(UNCOMMITTED_COLOR_INDEX);
                 } else {
                     // Uncommitted lane is to the left - draw horizontal line and curve up (╰)
-                    for col in (uncommitted_cell_idx + 1)..head_cell_idx {
-                        if nodes[head_idx].cells[col] == CellType::Empty {
-                            nodes[head_idx].cells[col] =
-                                CellType::Horizontal(UNCOMMITTED_COLOR_INDEX);
+                    for cell in
+                        &mut nodes[head_idx].cells[(uncommitted_cell_idx + 1)..head_cell_idx]
+                    {
+                        if *cell == CellType::Empty {
+                            *cell = CellType::Horizontal(UNCOMMITTED_COLOR_INDEX);
                         }
                     }
                     nodes[head_idx].cells[uncommitted_cell_idx] =

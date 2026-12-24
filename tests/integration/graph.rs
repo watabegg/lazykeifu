@@ -408,9 +408,9 @@ fn test_chained_merges_different_branches() {
     // Count the number of Pipe cells on the lane of main-merge between the two commits
     let main_merge_lane = layout.nodes[main_merge_idx].lane;
     let mut pipe_count = 0;
-    for idx in (main_merge_idx + 1)..feature_merge_idx {
+    for node in &layout.nodes[(main_merge_idx + 1)..feature_merge_idx] {
         let cell_idx = main_merge_lane * 2;
-        if let Some(cell) = layout.nodes[idx].cells.get(cell_idx) {
+        if let Some(cell) = node.cells.get(cell_idx) {
             if matches!(cell, CellType::Pipe(_)) {
                 pipe_count += 1;
             }
@@ -503,9 +503,9 @@ fn test_hotfix_merged_into_multiple_branches() {
     // Verify the line continues from main-merge to hotfix by checking for Pipe cells
     let hotfix_lane = layout.nodes[hotfix_idx].lane;
     let mut has_continuous_line = true;
-    for idx in (main_merge_idx + 1)..hotfix_idx {
+    for node in &layout.nodes[(main_merge_idx + 1)..hotfix_idx] {
         let cell_idx = hotfix_lane * 2;
-        if let Some(cell) = layout.nodes[idx].cells.get(cell_idx) {
+        if let Some(cell) = node.cells.get(cell_idx) {
             if !matches!(cell, CellType::Pipe(_) | CellType::Commit(_)) {
                 has_continuous_line = false;
                 break;
