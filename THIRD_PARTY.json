@@ -151,7 +151,7 @@
     },
     {
       "package_name": "anyhow",
-      "package_version": "1.0.100",
+      "package_version": "1.0.105",
       "repository": "https://github.com/dtolnay/anyhow",
       "license": "MIT OR Apache-2.0",
       "licenses": [
@@ -627,7 +627,7 @@
     },
     {
       "package_name": "form_urlencoded",
-      "package_version": "1.2.2",
+      "package_version": "1.2.3",
       "repository": "https://github.com/servo/rust-url",
       "license": "MIT OR Apache-2.0",
       "licenses": [
@@ -1067,7 +1067,7 @@
     },
     {
       "package_name": "libz-sys",
-      "package_version": "1.1.23",
+      "package_version": "1.1.33",
       "repository": "https://github.com/rust-lang/libz-sys",
       "license": "MIT OR Apache-2.0",
       "licenses": [
@@ -1711,7 +1711,7 @@
     },
     {
       "package_name": "serde_json",
-      "package_version": "1.0.149",
+      "package_version": "1.0.157",
       "repository": "https://github.com/serde-rs/json",
       "license": "MIT OR Apache-2.0",
       "licenses": [
@@ -2299,7 +2299,7 @@
     },
     {
       "package_name": "url",
-      "package_version": "2.5.7",
+      "package_version": "2.5.9",
       "repository": "https://github.com/servo/rust-url",
       "license": "MIT OR Apache-2.0",
       "licenses": [
