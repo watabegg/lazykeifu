@@ -229,8 +229,15 @@ fn map_confirm_mode(key: KeyEvent) -> Option<Action> {
 }
 
 fn map_error_mode(key: KeyEvent) -> Option<Action> {
-    match key.code {
-        KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => Some(Action::Cancel),
+    use crate::git::operations::PullStrategy;
+    match (key.modifiers, key.code) {
+        (_, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) => Some(Action::Cancel),
+        (KeyModifiers::NONE, KeyCode::Char('j') | KeyCode::Down) => Some(Action::MoveDown),
+        (KeyModifiers::NONE, KeyCode::Char('k') | KeyCode::Up) => Some(Action::MoveUp),
+        (KeyModifiers::CONTROL, KeyCode::Char('d')) => Some(Action::PageDown),
+        (KeyModifiers::CONTROL, KeyCode::Char('u')) => Some(Action::PageUp),
+        (KeyModifiers::NONE, KeyCode::Char('m')) => Some(Action::RetryPull(PullStrategy::Merge)),
+        (KeyModifiers::NONE, KeyCode::Char('r')) => Some(Action::RetryPull(PullStrategy::Rebase)),
         _ => None,
     }
 }

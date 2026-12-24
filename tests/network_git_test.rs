@@ -221,3 +221,50 @@ fn pull_rebase_setting_replays_local_commit_onto_upstream() {
     );
     assert_eq!(f.local.state(), git2::RepositoryState::Clean);
 }
+
+#[test]
+fn configured_pull_and_failed_fetch_never_offer_a_strategy() {
+    use lazykeifu::git::command::GitFailure;
+    let f = Fixture::new();
+    commit(&f.peer, "remote change\n");
+    git(f.peer.workdir().unwrap(), &["push"]);
+    commit(&f.local, "local change\n");
+    let failure = || {
+        pull_branch(&f.local, "main")
+            .unwrap_err()
+            .downcast::<GitFailure>()
+            .unwrap()
+    };
+    let configured = failure();
+    assert_eq!(configured.operation, "pull");
+    assert!(configured.divergence.is_none());
+    f.local.config().unwrap().remove("pull.ff").unwrap();
+    f.local.remote_set_url("team", "./missing").unwrap();
+    assert!(failure().divergence.is_none());
+}
+
+#[test]
+fn pull_without_an_upstream_names_the_branch() {
+    use lazykeifu::git::command::GitFailure;
+    let f = Fixture::new();
+    git(f.local.workdir().unwrap(), &["switch", "-c", "topic"]);
+    let failure = pull_branch(&f.local, "topic")
+        .unwrap_err()
+        .downcast::<GitFailure>()
+        .unwrap();
+    assert_eq!(failure.no_upstream.as_deref(), Some("topic"));
+    assert!(failure.divergence.is_none());
+}
+
+#[test]
+fn retry_checks_the_branch_before_fetching() {
+    use lazykeifu::git::operations::{retry_pull, PullStrategy};
+    let f = Fixture::new();
+    git(f.local.workdir().unwrap(), &["switch", "-c", "topic"]);
+    for strategy in [PullStrategy::Merge, PullStrategy::Rebase] {
+        assert!(retry_pull(&f.local, "main", strategy)
+            .unwrap_err()
+            .to_string()
+            .contains("Current branch changed"));
+    }
+}

@@ -206,7 +206,91 @@ pub fn fetch_configured(repo_path: &str) -> Result<()> {
 /// Respect pull.rebase / pull.ff and branch configuration without overriding policy.
 pub fn pull_branch(repo: &Repository, branch: &str) -> Result<String> {
     ensure_current_branch(repo, branch)?;
-    super::command::git_output(repo, &["pull".as_ref()])
+    let fetch_head = repo.path().join("FETCH_HEAD");
+    let modified = || fetch_head.metadata().ok()?.modified().ok();
+    let before = modified();
+    let mut result = super::command::git_output(repo, &["pull".as_ref()]);
+    if let Err(error) = &mut result {
+        if let Some(failure) = error.downcast_mut::<super::command::GitFailure>() {
+            // A failed fetch returns 1 from pull. Never infer divergence from
+            // stale tracking refs, or from a merge/rebase that already started.
+            if failure.status.code() == Some(128) && modified() != before {
+                failure.divergence = pull_divergence(repo, branch);
+            }
+            // Git explains this without a "fatal:" line, ending in a command.
+            let merge = format!("branch.{branch}.merge");
+            let unset = |key: &str| {
+                let entry = repo.config().and_then(|config| config.get_string(key));
+                matches!(entry, Err(e) if e.code() == git2::ErrorCode::NotFound)
+            };
+            if failure.status.code() == Some(1)
+                && !failure
+                    .stderr
+                    .lines()
+                    .any(|line| line.starts_with("fatal:"))
+                && unset(&merge)
+            {
+                failure.no_upstream = Some(branch.to_owned());
+            }
+        }
+    }
+    result
+}
+
+#[derive(Debug)]
+pub struct Divergence {
+    pub branch: String,
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+fn pull_divergence(repo: &Repository, branch: &str) -> Option<Divergence> {
+    ensure_current_branch(repo, branch).ok()?;
+    if repo.state() != git2::RepositoryState::Clean || repo.index().ok()?.has_conflicts() {
+        return None;
+    }
+    let config = repo.config().ok()?;
+    for key in ["pull.ff", "pull.rebase", &format!("branch.{branch}.rebase")] {
+        if !matches!(config.get_entry(key), Err(e) if e.code() == git2::ErrorCode::NotFound) {
+            return None;
+        }
+    }
+    let local = repo.find_branch(branch, git2::BranchType::Local).ok()?;
+    let upstream = local.upstream().ok()?.get().target()?;
+    let mut fetched = Vec::new();
+    repo.fetchhead_foreach(|_, _, oid, merge| {
+        if merge {
+            fetched.push(*oid);
+        }
+        true
+    })
+    .ok()?;
+    if fetched != [upstream] {
+        return None;
+    }
+    let (ahead, behind) = repo
+        .graph_ahead_behind(local.get().target()?, upstream)
+        .ok()?;
+    (ahead > 0 && behind > 0).then(|| Divergence {
+        branch: branch.to_owned(),
+        ahead,
+        behind,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullStrategy {
+    Merge,
+    Rebase,
+}
+
+pub fn retry_pull(repo: &Repository, branch: &str, strategy: PullStrategy) -> Result<String> {
+    ensure_current_branch(repo, branch)?;
+    let flag = match strategy {
+        PullStrategy::Merge => "--no-rebase",
+        PullStrategy::Rebase => "--rebase",
+    };
+    super::command::git_output(repo, &["pull".as_ref(), flag.as_ref()])
 }
 
 #[cfg(test)]

@@ -53,6 +53,8 @@ Press `Space` to stage files, then press `c` in the Files panel to open the comm
 | `c` | Open commit dialog (in Files) |
 | `?` | Show help |
 
+If `p` stops because the branches have diverged and no pull strategy is configured, press `m` to merge or `r` to rebase for this pull only. Scroll errors with `j` / `k`, ↑ / ↓, Ctrl-d / Ctrl-u or the mouse wheel. Press Esc or click to close.
+
 ## Installation
 
 The `lazykeifu` crate provides the `lzkf` binary.

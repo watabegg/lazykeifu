@@ -57,6 +57,7 @@ pub enum Action {
     StashPop,
     Push,
     Pull,
+    RetryPull(crate::git::operations::PullStrategy),
     StashSave,
     EditFile,
     ContinueOperation,

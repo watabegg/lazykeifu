@@ -161,7 +161,7 @@ fn offset_index(current: usize, max: usize, delta: i32) -> usize {
 }
 
 fn handle_scroll_delta(app: &mut App, delta: i32, x: u16, y: u16) {
-    if matches!(app.mode, AppMode::GitMenu(_)) {
+    if matches!(app.mode, AppMode::GitMenu(_) | AppMode::Error { .. }) {
         for _ in 0..delta.unsigned_abs().min(100) {
             dispatch(
                 app,

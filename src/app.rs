@@ -29,6 +29,64 @@ use crate::{
     search::{fuzzy_search_branches, FuzzySearchResult},
 };
 
+#[derive(Debug, Clone, Default)]
+pub struct ErrorDialog {
+    pub title: String,
+    pub body: String,
+    pub retry_branch: Option<String>,
+    pub scroll: u16,
+    pub max_scroll: u16,
+}
+
+impl std::fmt::Display for ErrorDialog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.title)
+    }
+}
+
+impl ErrorDialog {
+    fn plain(body: String) -> Self {
+        Self {
+            title: crate::tr!("Error").into(),
+            body,
+            ..Default::default()
+        }
+    }
+
+    fn git(failure: &crate::git::command::GitFailure) -> Self {
+        let (mut body, output) = failure.details();
+        let retry_branch = failure.divergence.as_ref().map(|d| {
+            body = crate::trf!(
+                "Local and remote {branch} have diverged ({ahead} local / {behind} remote)",
+                branch = d.branch,
+                ahead = d.ahead,
+                behind = d.behind
+            );
+            body.push_str("\n\n");
+            body.push_str(crate::tr!("m Pull with merge    r Pull with rebase"));
+            d.branch.clone()
+        });
+        if let Some(branch) = &failure.no_upstream {
+            body = crate::trf!(
+                "{branch} has no upstream branch to pull from",
+                branch = branch
+            );
+        }
+        if !output.is_empty() {
+            body.push_str("\n\n");
+            body.push_str(crate::tr!("Git output"));
+            body.push('\n');
+            body.push_str(&output);
+        }
+        Self {
+            title: failure.heading(),
+            body,
+            retry_branch,
+            ..Default::default()
+        }
+    }
+}
+
 /// Application modes
 #[derive(Debug, Clone)]
 pub enum AppMode {
@@ -45,7 +103,7 @@ pub enum AppMode {
         action: ConfirmAction,
     },
     Error {
-        message: String,
+        message: Box<ErrorDialog>,
     },
     FileSelect {
         selected_index: usize,
@@ -289,12 +347,12 @@ pub struct App {
     message_time: Option<std::time::Instant>,
 
     // Async fetch
-    fetch_receiver: Option<Receiver<Result<(), String>>>,
+    fetch_receiver: Option<Receiver<Result<()>>>,
     /// Whether to suppress error dialogs for fetch failures (for auto-fetch)
     fetch_silent: bool,
 
     // Async push
-    push_receiver: Option<Receiver<Result<(), String>>>,
+    push_receiver: Option<Receiver<Result<()>>>,
 
     // Auto-refresh state
     config: Config,
@@ -909,9 +967,9 @@ impl App {
         let fetch_result = match rx.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Err(crate::tr!("Fetch worker stopped unexpectedly").into())
-            }
+            Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!(crate::tr!(
+                "Fetch worker stopped unexpectedly"
+            ))),
         };
 
         let silent = self.fetch_silent;
@@ -934,7 +992,7 @@ impl App {
                     }
                 }
             }
-            Err(e) if !silent => self.show_error(e),
+            Err(e) if !silent => self.show_job_error(e),
             Err(_) => {} // Silent mode: suppress error dialog for auto-fetch
         }
     }
@@ -957,9 +1015,9 @@ impl App {
         let result = match rx.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Err(crate::tr!("Push worker stopped unexpectedly").into())
-            }
+            Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!(crate::tr!(
+                "Push worker stopped unexpectedly"
+            ))),
         };
         self.redraw = true;
         self.push_receiver = None;
@@ -974,7 +1032,7 @@ impl App {
                     self.show_error(crate::trf!("Refresh failed: {error}", error = e));
                 }
             }
-            Err(e) => self.show_error(e),
+            Err(e) => self.show_job_error(e),
         }
     }
 
@@ -985,7 +1043,7 @@ impl App {
         let message = crate::trf!("Pushing '{branch}'…", branch = branch);
 
         thread::spawn(move || {
-            let result = push_branch(&repo_path, &branch).map_err(|e| e.to_string());
+            let result = push_branch(&repo_path, &branch);
             let _ = tx.send(result);
         });
 
@@ -1045,7 +1103,7 @@ impl App {
         let repo_path = self.repo_path.clone();
 
         thread::spawn(move || {
-            let result = fetch_configured(&repo_path).map_err(|e| e.to_string());
+            let result = fetch_configured(&repo_path);
             let _ = tx.send(result);
         });
 
@@ -1324,8 +1382,28 @@ impl App {
 
     /// Show an error
     pub fn show_error(&mut self, message: String) {
-        tracing::warn!(%message, "showing error");
-        self.mode = AppMode::Error { message };
+        self.open_error(ErrorDialog::plain(message));
+    }
+
+    pub(crate) fn show_job_error(&mut self, error: anyhow::Error) {
+        if let Some(failure) = error.downcast_ref::<crate::git::command::GitFailure>() {
+            self.open_error(ErrorDialog::git(failure));
+        } else {
+            self.show_error(error.to_string());
+        }
+    }
+
+    pub(crate) fn clear_message(&mut self) {
+        self.message = None;
+        self.message_time = None;
+    }
+
+    fn open_error(&mut self, dialog: ErrorDialog) {
+        tracing::warn!(title = %dialog.title, message = %dialog.body, "showing error");
+        self.clear_message();
+        self.mode = AppMode::Error {
+            message: Box::new(dialog),
+        };
     }
 
     fn handle_normal_action(&mut self, action: Action) -> Result<()> {
@@ -1546,9 +1624,36 @@ impl App {
     }
 
     fn handle_error_action(&mut self, action: Action) {
-        // Close the error on any key
-        if matches!(action, Action::Quit | Action::Cancel | Action::Confirm) {
-            self.mode = AppMode::Normal;
+        let AppMode::Error { message } = &mut self.mode else {
+            return;
+        };
+        let page = (self.layout.overlay.height.saturating_sub(2) / 2).max(1);
+        match action {
+            Action::Quit | Action::Cancel | Action::Confirm => self.mode = AppMode::Normal,
+            Action::MoveUp | Action::PageUp => {
+                message.scroll =
+                    message
+                        .scroll
+                        .saturating_sub(if action == Action::PageUp { page } else { 1 });
+            }
+            Action::MoveDown | Action::PageDown => {
+                message.scroll = message
+                    .scroll
+                    .saturating_add(if action == Action::PageDown { page } else { 1 })
+                    .min(message.max_scroll);
+            }
+            Action::RetryPull(strategy) => {
+                if self.fetch_receiver.is_some() && message.retry_branch.is_some() {
+                    self.set_message(crate::tr!("Wait for fetch to finish"));
+                } else if let Some(branch) = message.retry_branch.take() {
+                    self.mode = AppMode::Normal;
+                    self.workspace_git_job(move |repo| {
+                        crate::git::operations::retry_pull(repo, &branch, strategy)
+                    });
+                    self.set_message(crate::tr!("Pulling…"));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2476,7 +2581,9 @@ mod tests {
                     action: ConfirmAction::Push("main".into()),
                 },
                 AppMode::Error {
-                    message: "A long error message spanning several lines. ".repeat(4),
+                    message: Box::new(ErrorDialog::plain(
+                        "A long error message spanning several lines. ".repeat(4),
+                    )),
                 },
             ] {
                 app.mode = mode;

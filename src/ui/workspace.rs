@@ -474,22 +474,38 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             app.layout.overlay = rect;
             frame.render_widget(ConfirmDialog::new(message), rect);
         }
-        AppMode::Error { message } => {
-            let rect = super::centered_rect(85, 60, area);
-            app.layout.overlay = rect;
-            frame.render_widget(Clear, rect);
-            frame.render_widget(
-                Paragraph::new(crate::trf!(
-                    "{message}\n\nEnter / Esc: {close}",
-                    message = message,
-                    close = crate::tr!("close")
-                ))
-                .wrap(Wrap { trim: false })
-                .block(pane_block(crate::tr!("Error"), true)),
-                rect,
-            );
-        }
         _ => {}
+    }
+    if let AppMode::Error { message } = &mut app.mode {
+        let width = area.width.saturating_sub(4).min(110);
+        let paragraph = Paragraph::new(message.body.as_str()).wrap(Wrap { trim: false });
+        let lines = paragraph
+            .line_count(width.saturating_sub(4).max(1))
+            .min(u16::MAX as usize) as u16;
+        let height = lines.saturating_add(2).min(area.height.saturating_sub(2));
+        let rect = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        );
+        app.layout.overlay = rect;
+        message.max_scroll = lines.saturating_sub(height.saturating_sub(2));
+        message.scroll = message.scroll.min(message.max_scroll);
+        let mut footer = format!(" Esc {} ", crate::tr!("close"));
+        let scroll = format!(" j/k {} ·", crate::tr!("scroll"));
+        if scroll.width() + footer.width() <= width.saturating_sub(2) as usize {
+            footer.insert_str(0, &scroll);
+        }
+        frame.render_widget(Clear, rect);
+        frame.render_widget(
+            paragraph.scroll((message.scroll, 0)).block(
+                pane_block(&message.title, true)
+                    .title_bottom(footer)
+                    .padding(ratatui::widgets::Padding::horizontal(1)),
+            ),
+            rect,
+        );
     }
     if app.workspace.help {
         let width = area.width.saturating_sub(4).min(88);

@@ -72,6 +72,7 @@ def run():
             tui.wait(lambda: not tui.state()['workspace_busy'])
             assert tui.state()['mode'] == 'error'
             assert 'CONFLICT' in tui.screen()
+            assert 'Pull with merge' not in tui.screen()
             tui.keys('<esc> 2')
             tui.loaded()
             screen = tui.screen()
@@ -80,6 +81,23 @@ def run():
             git(root, 'merge', '--abort')
             tui.keys('R')
             assert 'MERGING' not in tui.screen()
+
+            git(root, 'config', '--unset', 'pull.ff')
+            git(root, 'config', '--unset', 'pull.rebase')
+            tui.keys('p')
+            tui.wait(lambda: tui.state()['mode'] == 'error')
+            for width, height in ((120, 30), (80, 24)):
+                screen = tui.screen(width, height)
+                assert 'pull failed' in screen and '1 local / 1 remote' in screen, screen
+                assert 'm Pull with merge' in screen and 'r Pull with rebase' in screen, screen
+                assert 'Esc close' in screen and 'Git output' in screen, screen
+                assert screen.index('fatal:') < screen.index('hint:'), screen
+            tui.keys('m')
+            tui.wait(lambda: tui.state()['mode'] == 'error')
+            assert 'CONFLICT' in tui.screen() and 'Pull with merge' not in tui.screen()
+            tui.keys('<esc>')
+            assert 'MERGING' in tui.screen()
+            assert not git(root, 'config', '--local', '--get-regexp', '^pull[.]', check=False).stdout
             print('PASS: pull without confirmation, non-origin pull/push, push lock, conflict visibility and external abort refresh')
         finally:
             tui.close()

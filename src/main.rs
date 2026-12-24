@@ -213,12 +213,12 @@ fn main() -> Result<()> {
                     app.workspace.invalidate();
                     let refresh = app.refresh(true);
                     match result {
-                        Ok(status) if status.success() => app.set_message("Returned from Git / editor; files refreshed"),
-                        Ok(status) => app.show_error(format!("Git / editor exited with {status}; inspect the refreshed files and operation status")),
-                        Err(error) => app.show_error(format!("Could not launch Git / editor: {error}")),
+                        Ok(status) if status.success() => app.set_message(lazykeifu::tr!("Returned from Git / editor; files refreshed")),
+                        Ok(status) => app.show_error(lazykeifu::trf!("Git / editor exited with {status}; inspect the refreshed files and operation status", status = status)),
+                        Err(error) => app.show_error(lazykeifu::trf!("Could not launch Git / editor: {error}", error = error)),
                     }
                     if let Err(error) = refresh {
-                        app.show_error(format!("Refresh failed: {error}"));
+                        app.show_error(lazykeifu::trf!("Refresh failed: {error}", error = error));
                     }
                     last_user_input = Instant::now();
                 }

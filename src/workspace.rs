@@ -146,7 +146,7 @@ pub struct Workspace {
     files_version: Option<WorkingFilesVersion>,
     preview_key: Option<PreviewKey>,
     preview_rx: Option<Receiver<PreviewResult>>,
-    job: Option<Receiver<Result<String, String>>>,
+    job: Option<Receiver<Result<String>>>,
     commit_message: Option<String>,
 }
 
@@ -583,17 +583,14 @@ impl App {
                                 self.workspace.composer.field =
                                     crate::commit_composer::Field::Subject;
                                 self.workspace.composer.error_scroll = 0;
-                                self.workspace.commit_error = Some(error.clone());
-                                self.set_message(error);
+                                self.workspace.commit_error = Some(error.to_string());
+                                self.clear_message();
                             } else {
                                 // A failed pull can still update refs or leave conflicts.
                                 let _ = self.refresh(true);
                                 self.workspace.commit = None;
                                 self.workspace.invalidate();
-                                self.set_message(crate::tr!(
-                                    "Git operation failed; working files refreshed"
-                                ));
-                                self.show_error(error);
+                                self.show_job_error(error);
                             }
                         }
                     }
@@ -755,7 +752,7 @@ impl App {
             let result = Repository::open(path)
                 .map_err(anyhow::Error::from)
                 .and_then(|repo| crate::git::operations::pull_branch(&repo, &branch));
-            let _ = tx.send(result.map_err(|e| e.to_string()));
+            let _ = tx.send(result);
         });
     }
 
@@ -777,7 +774,7 @@ impl App {
                         git_output(&repo, &["commit".as_ref(), "-m".as_ref(), message.as_ref()])
                     }
                 });
-            let _ = tx.send(result.map_err(|e| e.to_string()));
+            let _ = tx.send(result);
         });
     }
 
@@ -1465,7 +1462,7 @@ impl App {
             let result = Repository::open(path)
                 .map_err(anyhow::Error::from)
                 .and_then(|repo| operation(&repo));
-            let _ = tx.send(result.map_err(|e| e.to_string()));
+            let _ = tx.send(result);
         });
     }
 }
