@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use git2::{
     AttrCheckFlags, AttrValue, Delta, Diff, DiffDelta, DiffLineType, DiffOptions, ErrorCode, Oid,
-    Patch, Repository, Status, StatusOptions, Tree,
+    Patch, Repository, Tree,
 };
 
 /// Maximum number of files to display
@@ -102,7 +102,8 @@ impl CommitDiffInfo {
         // Staged changes: HEAD -> index
         let staged_diff = repo.diff_tree_to_index(head_tree.as_ref(), None, Some(&mut opts))?;
 
-        // Unstaged tracked changes: index -> workdir
+        // Share the index-to-workdir walk with the untracked scan.
+        opts.include_untracked(true).recurse_untracked_dirs(true);
         let unstaged_diff = repo.diff_index_to_workdir(None, Some(&mut opts))?;
         let workdir = repo.workdir().unwrap_or_else(|| repo.path());
         let staged_result = Self::scan_diff(&staged_diff)?;
@@ -113,13 +114,23 @@ impl CommitDiffInfo {
             .cloned()
             .collect();
         let untracked_display_limit = limit;
-        let untracked_result = Self::scan_untracked_worktree(repo, untracked_display_limit)?;
+        let untracked_result =
+            Self::scan_untracked_worktree(&unstaged_diff, workdir, untracked_display_limit);
         let mut worktree_refresh_paths = HashSet::new();
         let mut scan = Self::merge_scans(
             [staged_result, unstaged_result, untracked_result],
             workdir,
             &mut worktree_refresh_paths,
         )?;
+        // With a clean index and no untracked files the unstaged scan
+        // already represents the complete HEAD-to-workdir diff.
+        if staged_diff.deltas().len() == 0
+            && !unstaged_diff
+                .deltas()
+                .any(|d| d.status() == Delta::Untracked)
+        {
+            return Self::build_info(scan, None, limit);
+        }
         let (total_insertions, total_deletions) = Self::refresh_worktree_stats(
             repo,
             head_tree.as_ref(),
@@ -171,6 +182,12 @@ impl CommitDiffInfo {
         let mut all_paths = HashSet::new();
 
         for delta_idx in 0..diff.deltas().len() {
+            if diff
+                .get_delta(delta_idx)
+                .is_some_and(|d| d.status() == Delta::Untracked)
+            {
+                continue;
+            }
             // Generating the patch loads the blobs and sets the delta's binary
             // flag, so read the entry afterwards. One pass: no separate stats().
             let patch = Patch::from_diff(diff, delta_idx)?;
@@ -206,25 +223,16 @@ impl CommitDiffInfo {
         })
     }
 
-    fn scan_untracked_worktree(repo: &Repository, display_limit: usize) -> Result<DiffScan> {
-        let mut opts = StatusOptions::new();
-        opts.include_untracked(true)
-            .recurse_untracked_dirs(true)
-            .include_ignored(false);
-
-        let statuses = repo.statuses(Some(&mut opts))?;
-        let workdir = repo.workdir().unwrap_or_else(|| repo.path());
+    fn scan_untracked_worktree(diff: &Diff, workdir: &Path, display_limit: usize) -> DiffScan {
         let mut files = Vec::new();
         let mut all_paths = HashSet::new();
         let mut deferred_paths = HashSet::new();
 
-        for entry in statuses.iter() {
-            let status = entry.status();
-            if !status.intersects(Status::WT_NEW) {
+        for delta in diff.deltas().filter(|d| d.status() == Delta::Untracked) {
+            let Some(path) = delta.new_file().path() else {
                 continue;
-            }
-
-            let path_buf = Self::path_from_bytes(entry.path_bytes());
+            };
+            let path_buf = path.to_owned();
             let full_path = workdir.join(&path_buf);
             if Self::is_plain_directory(&full_path) {
                 continue;
@@ -245,11 +253,11 @@ impl CommitDiffInfo {
             });
         }
 
-        Ok(DiffScan {
+        DiffScan {
             files,
             all_paths,
             deferred_paths,
-        })
+        }
     }
 
     fn path_is_binary_by_attributes(repo: &Repository, path: &Path) -> Result<bool> {
@@ -353,17 +361,43 @@ impl CommitDiffInfo {
         worktree_opts.include_untracked(true);
         worktree_opts.recurse_untracked_dirs(true);
         worktree_opts.show_untracked_content(true);
-        let worktree_diff = repo.diff_tree_to_workdir(head_tree, Some(&mut worktree_opts))?;
+        let worktree_diff =
+            repo.diff_tree_to_workdir_with_index(head_tree, Some(&mut worktree_opts))?;
         let worktree_stats = worktree_diff.stats()?;
         let mut total_insertions = worktree_stats.insertions();
         let mut total_deletions = worktree_stats.deletions();
+        // libgit2 merges the two diffs using index semantics. It can retain
+        // a zero-line MM delta or a deletion for an untracked recreation.
+        // Compare only these overlapping paths directly against HEAD.
+        let overlaps =
+            |path: &Path| refresh_paths.contains(path) || worktree_refresh_paths.contains(path);
+        let direct = if refresh_paths.is_empty() && worktree_refresh_paths.is_empty() {
+            None
+        } else {
+            worktree_opts.disable_pathspec_match(true);
+            for path in refresh_paths.union(worktree_refresh_paths) {
+                worktree_opts.pathspec(path);
+            }
+            let diff = repo.diff_tree_to_workdir(head_tree, Some(&mut worktree_opts))?;
+            let stats = diff.stats()?;
+            total_insertions += stats.insertions();
+            total_deletions += stats.deletions();
+            for (i, delta) in worktree_diff.deltas().enumerate() {
+                if Self::diff_entry(delta).is_some_and(|(_, path, _)| overlaps(path)) {
+                    let (added, removed) = Self::line_stats_for_delta(&worktree_diff, i)?;
+                    total_insertions -= added;
+                    total_deletions -= removed;
+                }
+            }
+            let index = Self::build_delta_index(&diff);
+            Some((diff, index))
+        };
         // Build path→delta indexes once to avoid O(n²) repeated scanning
         let worktree_index = Self::build_delta_index(&worktree_diff);
         let staged_index = Self::build_delta_index(staged_diff);
         for file in &mut scan.files {
             let use_worktree_diff = worktree_refresh_paths.contains(&file.path);
-            let worktree_path_stats =
-                Self::line_stats_from_index(&worktree_diff, &worktree_index, &file.path)?;
+
             // NOTE: when .gitattributes is modified in the same uncommitted
             // changes (e.g. switching a file from binary to text), file.is_binary
             // still reflects the old attribute state.  This means a file that was
@@ -378,6 +412,12 @@ impl CommitDiffInfo {
                 continue;
             }
 
+            let worktree_path_stats = match &direct {
+                Some((diff, index)) if overlaps(&file.path) => {
+                    Self::line_stats_from_index(diff, index, &file.path)?
+                }
+                _ => Self::line_stats_from_index(&worktree_diff, &worktree_index, &file.path)?,
+            };
             let Some((worktree_is_binary, worktree_insertions, worktree_deletions)) =
                 worktree_path_stats
             else {
@@ -616,17 +656,6 @@ impl CommitDiffInfo {
             line_count += 1;
         }
         line_count
-    }
-
-    #[cfg(unix)]
-    fn path_from_bytes(bytes: &[u8]) -> PathBuf {
-        use std::os::unix::ffi::OsStrExt;
-        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
-    }
-
-    #[cfg(not(unix))]
-    fn path_from_bytes(bytes: &[u8]) -> PathBuf {
-        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
     }
 
     pub(crate) fn is_plain_directory(path: &Path) -> bool {

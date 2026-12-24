@@ -702,6 +702,7 @@ dependencies = [
  "fuzzy-matcher",
  "git2",
  "ratatui",
+ "rustix 0.38.44",
  "serde",
  "serde_json",
  "signal-hook",

@@ -190,8 +190,20 @@ impl SearchState {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct GraphKey {
+    refs: crate::git::repository::RefSnapshot,
+    show_remote_branches: bool,
+    show_tags: bool,
+    history_limit: usize,
+    uncommitted_count: Option<Option<usize>>,
+}
+
 /// Application state
 pub struct App {
+    graph_key: Option<GraphKey>,
+    worktree_watch: crate::git::repository::WorktreeWatch,
+    pub(crate) redraw: bool,
     pub workspace: crate::workspace::Workspace,
     pub mode: AppMode,
     pub repo: GitRepository,
@@ -291,19 +303,30 @@ pub struct App {
 }
 
 impl App {
+    pub fn take_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.redraw)
+    }
+
     /// One `statuses()` scan yielding both the status snapshot (diff cache
     /// key) and per-file stage states. The scan is the most expensive call
     /// on the UI thread, so callers must not run it twice.
     #[allow(clippy::type_complexity)]
     fn working_tree_snapshot(
         repo: &GitRepository,
+        workspace: Option<&mut crate::workspace::Workspace>,
     ) -> (
         Option<WorkingTreeStatus>,
         HashMap<PathBuf, StageState>,
         Option<String>,
     ) {
-        match repo.working_tree_overview() {
-            Ok((status, states)) => (status, states, None),
+        match crate::workspace::working_files(&repo.repo) {
+            Ok(files) => {
+                let (status, states) = repo.overview_from_files(&files);
+                if let Some(workspace) = workspace {
+                    workspace.apply_status(files);
+                }
+                (status, states, None)
+            }
             Err(e) => (
                 None,
                 HashMap::new(),
@@ -325,6 +348,9 @@ impl App {
         let now = Instant::now();
 
         let repo_path = repo.path.clone();
+        let refs = repo.ref_snapshot()?;
+        let mut workspace = crate::workspace::Workspace::default();
+        workspace.refresh_metadata(&repo.repo);
         let head_name = repo.head_name();
 
         let show_remote_branches = config.graph.show_remote_branches;
@@ -333,7 +359,7 @@ impl App {
         let branches = repo.get_branches(show_remote_branches)?;
         let tags = repo.get_tags()?;
         let (working_tree_status, stage_states, initial_message) =
-            Self::working_tree_snapshot(&repo);
+            Self::working_tree_snapshot(&repo, Some(&mut workspace));
         let initial_message_time = initial_message.as_ref().map(|_| now);
         let uncommitted_count = working_tree_status
             .as_ref()
@@ -368,7 +394,16 @@ impl App {
         };
 
         let app = Self {
-            workspace: crate::workspace::Workspace::default(),
+            workspace,
+            redraw: true,
+            worktree_watch: Default::default(),
+            graph_key: Some(GraphKey {
+                refs,
+                show_remote_branches,
+                show_tags,
+                history_limit: 500,
+                uncommitted_count,
+            }),
             mode: AppMode::Normal,
             repo,
             repo_path,
@@ -584,15 +619,101 @@ impl App {
     /// If `force` is true, always clears diff cache (for manual refresh)
     /// If `force` is false, keeps cache when the same content is selected (for auto-refresh)
     pub fn refresh(&mut self, force: bool) -> Result<()> {
+        tracing::debug!(force, "refresh repository data");
+        let refresh_started = Instant::now();
+        let refs = self.repo.ref_snapshot()?;
+        if force {
+            self.workspace.invalidate();
+        }
+        self.redraw |= self.workspace.refresh_metadata(&self.repo.repo);
+        // Worktrees and submodules can change without moving a ref.
+        if self.workspace.tabs.files != crate::workspace_tabs::FilesTab::Files {
+            self.workspace.tabs.invalidate();
+            self.redraw = true;
+        }
+        let same_refs = self.graph_key.as_ref().is_some_and(|key| key.refs == refs);
+        if force || !same_refs || !self.worktree_watch.unchanged(&self.repo.repo) {
+            self.repo.repo.index()?.read(true)?;
+            let status_started = Instant::now();
+            let (status, states, message) =
+                Self::working_tree_snapshot(&self.repo, Some(&mut self.workspace));
+            self.perf.record("refresh.status", status_started.elapsed());
+            if let Some(message) = message {
+                self.worktree_watch = Default::default();
+                self.set_message(message);
+            }
+            self.redraw |= self.working_tree_status != status || self.stage_states != states;
+            self.working_tree_status = status;
+            self.stage_states = states;
+        }
+        let uncommitted_count = self
+            .working_tree_status
+            .as_ref()
+            .map(|s| s.accurate_file_count());
+
+        let key = GraphKey {
+            refs,
+            show_remote_branches: self.show_remote_branches,
+            show_tags: self.show_tags,
+            history_limit: self.history_limit,
+            uncommitted_count,
+        };
+        let was_uncommitted_selected = self.current_diff_target() == Some(DiffTarget::Uncommitted);
+        if force || self.graph_key.as_ref() != Some(&key) {
+            self.rebuild_graph(uncommitted_count)?;
+            self.graph_key = Some(key);
+            if !same_refs {
+                self.workspace.refresh_refs();
+            }
+            self.redraw = true;
+        }
+
+        // Handle diff cache based on force flag
+        if force {
+            self.clear_all_diff_caches();
+        } else {
+            // Auto-refresh: smart cache - only clear if selection changed
+            let selected_oid = self
+                .graph_list_state
+                .selected()
+                .and_then(|idx| self.graph_layout.nodes.get(idx))
+                .and_then(|n| n.commit.as_ref())
+                .map(|c| c.oid);
+
+            // Keep commit diff cache if the same commit is still selected
+            if self.diff_cache_oid != selected_oid {
+                self.diff_cache = None;
+                self.diff_cache_oid = None;
+                self.diff_loading_oid = None;
+                self.diff_receiver = None;
+            }
+
+            // Keep uncommitted diff cache only if:
+            // 1. Uncommitted node is still selected (was_uncommitted_selected && has_uncommitted_node)
+            // 2. The working tree status hasn't changed (same files and mtimes)
+            if !self
+                .can_reuse_uncommitted_cache(was_uncommitted_selected, uncommitted_count.is_some())
+            {
+                // Invalidate cache key to trigger a background reload, but keep
+                // the cached data so the UI can keep showing it (no flicker).
+                self.invalidate_uncommitted_diff_cache();
+            }
+        }
+
+        self.perf.record("refresh", refresh_started.elapsed());
+        self.pending_refresh = false;
+        self.last_refresh_time = Instant::now();
+
+        Ok(())
+    }
+
+    fn rebuild_graph(&mut self, uncommitted_count: Option<Option<usize>>) -> Result<()> {
         let workspace_branch = self
             .workspace
             .branch_state
             .selected()
             .and_then(|i| self.branches.iter().filter(|b| !b.is_remote).nth(i))
             .map(|b| b.name.clone());
-        self.repo.repo.index()?.read(true)?;
-        tracing::debug!(force, "refresh repository data");
-        let refresh_started = Instant::now();
         // Save the current selection state for restoration
         let was_uncommitted_selected = self
             .graph_list_state
@@ -610,20 +731,6 @@ impl App {
             .selected_branch_position
             .and_then(|pos| self.branch_positions.get(pos))
             .map(|(_, name)| name.clone());
-
-        // Get working tree status once and reuse
-        let status_started = Instant::now();
-        let (working_tree_status, stage_states, status_message) =
-            Self::working_tree_snapshot(&self.repo);
-        self.perf.record("refresh.status", status_started.elapsed());
-        if let Some(message) = status_message {
-            self.set_message(message);
-        }
-        let uncommitted_count = working_tree_status
-            .as_ref()
-            .map(|s| s.accurate_file_count());
-        self.working_tree_status = working_tree_status;
-        self.stage_states = stage_states;
 
         let log_started = Instant::now();
         let (commits, has_more) = self
@@ -688,36 +795,6 @@ impl App {
             }
         }
 
-        // Handle diff cache based on force flag
-        if force {
-            self.clear_all_diff_caches();
-        } else {
-            // Auto-refresh: smart cache - only clear if selection changed
-            let selected_oid = self
-                .graph_list_state
-                .selected()
-                .and_then(|idx| self.graph_layout.nodes.get(idx))
-                .and_then(|n| n.commit.as_ref())
-                .map(|c| c.oid);
-
-            // Keep commit diff cache if the same commit is still selected
-            if self.diff_cache_oid != selected_oid {
-                self.diff_cache = None;
-                self.diff_cache_oid = None;
-                self.diff_loading_oid = None;
-                self.diff_receiver = None;
-            }
-
-            // Keep uncommitted diff cache only if:
-            // 1. Uncommitted node is still selected (was_uncommitted_selected && has_uncommitted_node)
-            // 2. The working tree status hasn't changed (same files and mtimes)
-            if !self.can_reuse_uncommitted_cache(was_uncommitted_selected, has_uncommitted_node) {
-                // Invalidate cache key to trigger a background reload, but keep
-                // the cached data so the UI can keep showing it (no flicker).
-                self.invalidate_uncommitted_diff_cache();
-            }
-        }
-
         // Clear search state on refresh to avoid stale indices
         // Skip if in search mode to prevent clearing active search results
         if !self.is_in_search_mode() {
@@ -745,15 +822,6 @@ impl App {
                 })
                 .or_else(|| (!self.branches.is_empty()).then_some(0)),
         );
-        if force {
-            self.workspace.invalidate();
-        } else {
-            self.workspace.refresh_files();
-        }
-        self.perf.record("refresh", refresh_started.elapsed());
-        self.pending_refresh = false;
-        self.last_refresh_time = Instant::now();
-
         Ok(())
     }
 
@@ -847,6 +915,7 @@ impl App {
         };
 
         let silent = self.fetch_silent;
+        self.redraw = true;
         self.fetch_receiver = None;
         self.fetch_silent = false;
 
@@ -892,6 +961,7 @@ impl App {
                 Err(crate::tr!("Push worker stopped unexpectedly").into())
             }
         };
+        self.redraw = true;
         self.push_receiver = None;
 
         match result {
@@ -995,6 +1065,7 @@ impl App {
 
     /// Set a status message (will auto-clear after a few seconds)
     pub fn set_message(&mut self, msg: impl Into<String>) {
+        self.redraw = true;
         self.message = Some(msg.into());
         self.message_time = Some(std::time::Instant::now());
     }
@@ -1034,6 +1105,7 @@ impl App {
         if let Some(ref receiver) = self.diff_receiver {
             match receiver.try_recv() {
                 Ok(result) => {
+                    self.redraw = true;
                     match result.diff {
                         Ok(diff) => {
                             self.diff_cache = Some(diff);
@@ -1082,6 +1154,7 @@ impl App {
                             ));
                         }
                     }
+                    self.redraw = true;
                     // Set the cache key only when the thread's status snapshot
                     // still matches the current working tree status.  When they
                     // differ, `working_tree_status` itself may simply be stale
@@ -1092,7 +1165,8 @@ impl App {
                     // (issue #26).
                     let effective_status = status.or_else(|| self.working_tree_status.clone());
                     if effective_status.as_ref() != self.working_tree_status.as_ref() {
-                        let (fresh, states, message) = Self::working_tree_snapshot(&self.repo);
+                        let (fresh, states, message) =
+                            Self::working_tree_snapshot(&self.repo, None);
                         if let Some(message) = message {
                             self.set_message(message);
                         }
@@ -1134,6 +1208,7 @@ impl App {
             return;
         }
 
+        self.redraw = true;
         match target {
             DiffTarget::Uncommitted => {
                 tracing::debug!("spawning uncommitted diff computation");
@@ -1145,25 +1220,15 @@ impl App {
                 self.uncommitted_diff_loading = true;
                 self.uncommitted_diff_receiver = Some(rx);
 
+                // Bind the result to the status that requested it. A later
+                // refresh can invalidate this key while the worker runs.
+                let status = self.working_tree_status.clone();
                 thread::spawn(move || {
-                    let repo = GitRepository {
-                        path: repo_path.clone(),
-                        repo: match git2::Repository::open(&repo_path) {
-                            Ok(r) => r,
-                            Err(e) => {
-                                let _ = tx.send((Err(e.to_string()), None));
-                                return;
-                            }
-                        },
-                    };
-                    // Snapshot status BEFORE computing the diff so the cache
-                    // key represents the state the diff was computed against.
-                    // If the working tree changes during computation, the key
-                    // will no longer match the refresh-time status, correctly
-                    // triggering a reload instead of caching a stale diff.
-                    let status = repo.get_working_tree_status().unwrap_or_default();
-                    let diff =
-                        CommitDiffInfo::from_working_tree(&repo.repo).map_err(|e| e.to_string());
+                    let diff = git2::Repository::open(&repo_path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|repo| {
+                            CommitDiffInfo::from_working_tree(&repo).map_err(|e| e.to_string())
+                        });
                     let _ = tx.send((diff, status));
                 });
             }
@@ -2163,7 +2228,7 @@ impl App {
     /// Display paths reuse the map maintained by refresh() instead.
     fn reload_stage_states(&mut self) {
         let started = Instant::now();
-        let (status, states, message) = Self::working_tree_snapshot(&self.repo);
+        let (status, states, message) = Self::working_tree_snapshot(&self.repo, None);
         self.perf.record("stage_states", started.elapsed());
         if let Some(message) = message {
             self.set_message(message);
@@ -2593,7 +2658,7 @@ mod tests {
         let branches = repo.get_branches(show_remote_branches).unwrap();
         let tags = repo.get_tags().unwrap();
         let (working_tree_status, stage_states, initial_message) =
-            App::working_tree_snapshot(&repo);
+            App::working_tree_snapshot(&repo, None);
         let initial_message_time = initial_message.as_ref().map(|_| now);
         let uncommitted_count = working_tree_status
             .as_ref()
@@ -2623,6 +2688,9 @@ mod tests {
         };
 
         App {
+            redraw: true,
+            worktree_watch: Default::default(),
+            graph_key: None,
             workspace: crate::workspace::Workspace::with_focus(crate::workspace::Panel::Graph),
             mode: AppMode::Normal,
             repo_path: repo.path.clone(),
@@ -2706,6 +2774,9 @@ mod tests {
         let commits = node.commit.iter().cloned().collect();
 
         App {
+            redraw: true,
+            worktree_watch: Default::default(),
+            graph_key: None,
             workspace: crate::workspace::Workspace::default(),
             mode: AppMode::Normal,
             repo_path: repo.path.clone(),
@@ -3397,6 +3468,151 @@ mod tests {
         assert!(app.uncommitted_cache_key.is_some());
         assert!(app.cached_diff().is_some());
         assert!(!app.is_diff_loading());
+    }
+
+    #[test]
+    fn auto_refresh_reuses_graph_until_its_inputs_change() {
+        let (dir, repo) = init_repo();
+        let oid = commit_file(&repo.repo, "file", "one", "initial");
+        let external = Repository::open(dir.path()).unwrap();
+        external
+            .branch("same-tip", &external.find_commit(oid).unwrap(), false)
+            .unwrap();
+        let mut app = make_app_from_repo(repo);
+        let rebuilds = |app: &App| {
+            app.perf
+                .ops()
+                .find(|(op, _)| *op == "refresh.graph")
+                .unwrap()
+                .1
+                .count
+        };
+        app.refresh(true).unwrap();
+        app.take_redraw();
+        app.refresh(false).unwrap();
+        assert!(!app.take_redraw());
+        assert_eq!(rebuilds(&app), 1);
+        external.set_head("refs/heads/same-tip").unwrap();
+        app.refresh(false).unwrap();
+        assert_eq!(app.head_name.as_deref(), Some("same-tip"));
+        fs::write(dir.path().join("file"), "two").unwrap();
+        app.refresh(false).unwrap();
+        assert!(app.graph_layout.nodes[0].is_uncommitted);
+        fs::write(dir.path().join("file"), "three").unwrap();
+        app.refresh(false).unwrap();
+        assert_eq!(rebuilds(&app), 3);
+        external
+            .reference("refs/tags/test", oid, false, "test")
+            .unwrap();
+        app.refresh(false).unwrap();
+        assert_eq!(app.tags.len(), 1);
+        app.refresh(true).unwrap();
+        assert_eq!(rebuilds(&app), 5);
+    }
+
+    #[test]
+    fn refresh_notices_edits_inside_new_directories_and_index_changes() {
+        let (dir, repo) = init_repo();
+        commit_file(&repo.repo, "base", "one", "initial");
+        let mut app = make_app_from_repo(repo);
+        app.refresh(true).unwrap();
+        app.refresh(false).unwrap();
+        app.refresh(false).unwrap();
+        fs::create_dir(dir.path().join("new")).unwrap();
+        let path = Path::new("new/file");
+        fs::write(dir.path().join(path), "untracked").unwrap();
+        app.refresh(false).unwrap();
+        assert_eq!(app.stage_states[path], StageState::Unstaged);
+        let external = Repository::open(dir.path()).unwrap();
+        let mut index = external.index().unwrap();
+        index.add_path(path).unwrap();
+        index.write().unwrap();
+        app.refresh(false).unwrap();
+        assert_eq!(app.stage_states[path], StageState::Staged);
+        app.refresh(false).unwrap();
+        fs::write(dir.path().join(path), "updated").unwrap();
+        app.refresh(false).unwrap();
+        assert_eq!(app.stage_states[path], StageState::Partial);
+    }
+
+    #[test]
+    fn refresh_notices_unignored_directories_and_submodule_heads() {
+        let (dir, repo) = init_repo();
+        commit_file(&repo.repo, "base", "one", "initial");
+        fs::create_dir(dir.path().join("skip")).unwrap();
+        fs::write(dir.path().join(".gitignore"), "skip/\n").unwrap();
+        let mut app = make_app_from_repo(repo);
+        for force in [true, false, false] {
+            app.refresh(force).unwrap();
+        }
+        fs::write(dir.path().join(".gitignore"), "").unwrap();
+        app.refresh(false).unwrap();
+        app.refresh(false).unwrap();
+        fs::write(dir.path().join("skip/new"), "new").unwrap();
+        app.refresh(false).unwrap();
+        assert!(app.stage_states.contains_key(Path::new("skip/new")));
+
+        let (dir, repo) = init_repo();
+        let oid = commit_file(&repo.repo, "base", "one", "initial");
+        let sub = Repository::init(dir.path().join("sub")).unwrap();
+        commit_file(&sub, "file", "one", "initial");
+        let mut index = repo.repo.index().unwrap();
+        index.add_path(Path::new("sub")).unwrap();
+        index.write().unwrap();
+        let tree = repo.repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repo.repo.find_commit(oid).unwrap();
+        let sig = parent.author().to_owned();
+        repo.repo
+            .commit(Some("HEAD"), &sig, &sig, "sub", &tree, &[&parent])
+            .unwrap();
+        drop(tree);
+        drop(parent);
+        let mut app = make_app_from_repo(repo);
+        for force in [true, false, false] {
+            app.refresh(force).unwrap();
+        }
+        assert!(app.stage_states.is_empty());
+        commit_file(&sub, "file", "two", "second");
+        app.refresh(false).unwrap();
+        assert_eq!(app.stage_states[Path::new("sub")], StageState::Unstaged);
+    }
+
+    #[test]
+    fn recreating_a_renamed_path_counts_it_once() {
+        let (dir, repo) = init_repo();
+        commit_file(&repo.repo, "old", "content", "initial");
+        let mut app = make_app_from_repo(repo);
+        fs::rename(dir.path().join("old"), dir.path().join("new")).unwrap();
+        let mut index = app.repo.repo.index().unwrap();
+        index.remove_path(Path::new("old")).unwrap();
+        index.add_path(Path::new("new")).unwrap();
+        index.write().unwrap();
+        fs::write(dir.path().join("old"), "recreated").unwrap();
+        app.refresh(false).unwrap();
+        assert_eq!(app.working_file_count(), Some(2));
+        assert_eq!(app.stage_states[Path::new("old")], StageState::Partial);
+        assert_eq!(app.stage_states[Path::new("new")], StageState::Staged);
+    }
+
+    #[test]
+    fn refreshed_files_preserve_staged_rename_and_both_diff_paths() {
+        let (dir, repo) = init_repo();
+        commit_file(&repo.repo, "old", "content", "initial");
+        let mut app = make_app_from_repo(repo);
+        fs::rename(dir.path().join("old"), dir.path().join("new")).unwrap();
+        let mut index = app.repo.repo.index().unwrap();
+        index.remove_path(Path::new("old")).unwrap();
+        index.add_path(Path::new("new")).unwrap();
+        index.write().unwrap();
+        app.refresh(false).unwrap();
+        app.workspace.load_files(&app.repo.repo).unwrap();
+        assert_eq!(app.workspace.files.len(), 1);
+        assert_eq!(
+            app.workspace.files[0].old_path.as_deref(),
+            Some(Path::new("old"))
+        );
+        assert_eq!(app.workspace.files[0].path, Path::new("new"));
+        assert_eq!(app.working_file_count(), Some(2));
     }
 
     #[test]

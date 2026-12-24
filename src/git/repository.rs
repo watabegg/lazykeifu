@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
-use git2::{BranchType, Repository, Status};
+use git2::{BranchType, Repository};
 
 use git2::Oid;
 
@@ -14,6 +14,15 @@ use super::{BranchInfo, CommitDiffInfo, CommitInfo, TagInfo};
 pub struct GitRepository {
     pub repo: Repository,
     pub path: String,
+}
+
+type RefTarget = (Option<Oid>, Option<Vec<u8>>);
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct RefSnapshot {
+    head: Option<Oid>,
+    symbolic_head: Option<Vec<u8>>,
+    refs: HashMap<Vec<u8>, RefTarget>,
 }
 
 impl GitRepository {
@@ -128,6 +137,29 @@ impl GitRepository {
             .map(|c| c.id())
     }
 
+    pub(crate) fn ref_snapshot(&self) -> Result<RefSnapshot> {
+        let mut refs = HashMap::new();
+        for reference in self.repo.references()? {
+            let reference = reference?;
+            refs.insert(
+                reference.name_bytes().to_vec(),
+                (
+                    reference.target(),
+                    reference.symbolic_target_bytes().map(Vec::from),
+                ),
+            );
+        }
+        Ok(RefSnapshot {
+            head: self.head_oid(),
+            symbolic_head: self
+                .repo
+                .find_reference("HEAD")?
+                .symbolic_target_bytes()
+                .map(Vec::from),
+            refs,
+        })
+    }
+
     /// Get working tree status (staged + unstaged + untracked changes)
     /// Returns None if there are no changes
     pub fn get_working_tree_status(&self) -> Result<Option<WorkingTreeStatus>> {
@@ -145,65 +177,59 @@ impl GitRepository {
     pub fn working_tree_overview(
         &self,
     ) -> Result<(Option<WorkingTreeStatus>, HashMap<PathBuf, StageState>)> {
+        let files = crate::workspace::working_files(&self.repo)?;
+        Ok(self.overview_from_files(&files))
+    }
+
+    pub(crate) fn overview_from_files(
+        &self,
+        files: &[crate::workspace::FileRow],
+    ) -> (Option<WorkingTreeStatus>, HashMap<PathBuf, StageState>) {
         let mut states = HashMap::new();
-        if self.repo.is_bare() {
-            return Ok((None, states));
-        }
-
-        let mut opts = git2::StatusOptions::new();
-        opts.include_untracked(true)
-            .recurse_untracked_dirs(true)
-            .include_ignored(false);
-
-        let statuses = self.repo.statuses(Some(&mut opts))?;
         let workdir = self.repo.workdir().unwrap_or_else(|| self.repo.path());
         let mut file_paths: Vec<PathBuf> = Vec::new();
         let mut has_collapsed_untracked_dirs = false;
 
-        for entry in statuses.iter() {
-            let status = entry.status();
-
-            // Staged changes (INDEX_*)
-            let is_staged = status.intersects(
-                git2::Status::INDEX_NEW
-                    | git2::Status::INDEX_MODIFIED
-                    | git2::Status::INDEX_DELETED
-                    | git2::Status::INDEX_RENAMED
-                    | git2::Status::INDEX_TYPECHANGE,
-            );
-
-            // Worktree changes: unstaged + untracked (WT_*)
-            let has_worktree_changes = status.intersects(
-                git2::Status::WT_NEW
-                    | git2::Status::WT_MODIFIED
-                    | git2::Status::WT_DELETED
-                    | git2::Status::WT_RENAMED
-                    | git2::Status::WT_TYPECHANGE,
-            );
-
-            let state = match (is_staged, has_worktree_changes) {
+        // A staged rename's old path can also be recreated in the worktree.
+        let mut add = |path: PathBuf, state: StageState| {
+            states
+                .entry(path.clone())
+                .and_modify(|old| {
+                    if *old != state {
+                        *old = StageState::Partial;
+                    }
+                })
+                .or_insert(state);
+            file_paths.push(path);
+        };
+        for file in files {
+            // The graph diff still lists both sides of a staged rename.
+            if let Some(old) = &file.old_path {
+                add(old.clone(), StageState::Staged);
+            }
+            let state = match (file.staged, file.unstaged) {
                 (true, true) => StageState::Partial,
                 (true, false) => StageState::Staged,
                 (false, true) => StageState::Unstaged,
                 (false, false) => continue,
             };
 
-            let path = Self::path_from_bytes(entry.path_bytes());
-            if status.intersects(Status::WT_NEW) {
+            let path = file.path.clone();
+            if file.untracked {
                 let full_path = workdir.join(&path);
                 if CommitDiffInfo::is_plain_directory(&full_path) {
                     has_collapsed_untracked_dirs = true;
                 }
             }
-            states.insert(path.clone(), state);
-            file_paths.push(path);
+            add(path, state);
         }
 
         if file_paths.is_empty() {
-            return Ok((None, states));
+            return (None, states);
         }
 
         file_paths.sort();
+        file_paths.dedup();
 
         // Compute mtime hash from all changed files
         let mtime_hash: u128 = file_paths
@@ -218,14 +244,110 @@ impl GitRepository {
             })
             .sum();
 
-        Ok((
+        (
             Some(WorkingTreeStatus {
                 file_paths,
                 mtime_hash,
                 has_collapsed_untracked_dirs,
             }),
             states,
-        ))
+        )
+    }
+}
+
+/// A hint only. Recheck periodically for changes outside the watched tree
+/// (global excludes, mmap writes, network filesystems). Any error falls back
+/// to a normal status scan.
+#[derive(Default)]
+pub(crate) struct WorktreeWatch {
+    #[cfg(target_os = "linux")]
+    active: Option<(std::os::fd::OwnedFd, std::time::Instant)>,
+}
+
+impl WorktreeWatch {
+    #[cfg(not(target_os = "linux"))]
+    pub fn unchanged(&mut self, _repo: &Repository) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn unchanged(&mut self, repo: &Repository) -> bool {
+        use rustix::fs::inotify::{ReadFlags, Reader};
+        use std::time::{Duration, Instant};
+
+        let Some((fd, started)) = &self.active else {
+            // Arm before the scan so concurrent edits are seen on the next tick.
+            self.active = Self::watch(repo).ok().map(|fd| (fd, Instant::now()));
+            return false;
+        };
+        let mut buffer = [std::mem::MaybeUninit::uninit(); 4096];
+        let mut events = Reader::new(fd, &mut buffer);
+        let mut unchanged = true;
+        let usable = started.elapsed() < Duration::from_secs(30)
+            && loop {
+                match events.next() {
+                    // Ordinary content writes don't change the set of directories,
+                    // but ignore rules do.
+                    Ok(event)
+                        if (ReadFlags::MODIFY | ReadFlags::CLOSE_WRITE)
+                            .contains(event.events())
+                            && event.file_name() != Some(c".gitignore") =>
+                    {
+                        unchanged = false;
+                    }
+                    Err(rustix::io::Errno::WOULDBLOCK) => break true,
+                    _ => break false,
+                }
+            };
+        if !usable {
+            self.active = None;
+        }
+        usable && unchanged
+    }
+
+    #[cfg(target_os = "linux")]
+    fn watch(repo: &Repository) -> Result<std::os::fd::OwnedFd> {
+        use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+
+        let index = repo.index()?;
+        // A submodule's HEAD lives in its own Git directory.
+        if index.iter().any(|entry| entry.mode == 0o160000) {
+            anyhow::bail!("submodules need a status scan");
+        }
+        let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
+        // Watch directories only and never follow a symlink substituted during traversal.
+        let mask = WatchFlags::MODIFY
+            | WatchFlags::ATTRIB
+            | WatchFlags::CLOSE_WRITE
+            | WatchFlags::MOVED_FROM
+            | WatchFlags::MOVED_TO
+            | WatchFlags::CREATE
+            | WatchFlags::DELETE
+            | WatchFlags::DELETE_SELF
+            | WatchFlags::MOVE_SELF
+            | WatchFlags::ONLYDIR
+            | WatchFlags::DONT_FOLLOW;
+        let add = |path: &Path| inotify::add_watch(&fd, path, mask);
+        add(repo.path())?; // Includes atomic index replacement.
+        let root = repo.workdir().context("bare repository")?;
+        let mut dirs = vec![root.to_owned()];
+        while let Some(dir) = dirs.pop() {
+            add(&dir)?;
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() && entry.file_name() != ".git" {
+                    let path = entry.path();
+                    let relative = path.strip_prefix(root)?;
+                    // An ignored directory can still contain tracked files.
+                    if !repo.is_path_ignored(relative)?
+                        || index.find_prefix(relative.join("")).is_ok()
+                    {
+                        dirs.push(path);
+                    }
+                }
+            }
+        }
+        Ok(fd)
     }
 }
 

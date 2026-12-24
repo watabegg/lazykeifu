@@ -88,18 +88,27 @@ fn main() -> Result<()> {
     };
     let mut last_user_input = Instant::now();
 
+    let mut last_draw = Instant::now();
+    let mut redraw = true;
+    let mut message_visible = false;
     // Main loop
     loop {
         #[cfg(unix)]
         if interrupted.swap(false, std::sync::atomic::Ordering::SeqCst) {
             app.should_quit = true;
         }
-        // Render
-        let draw_started = std::time::Instant::now();
-        terminal.draw(|frame| {
-            ui::draw(frame, &mut app);
-        })?;
-        app.perf.record("draw", draw_started.elapsed());
+        // Keep relative timestamps current even when the repository is idle.
+        redraw |= app.take_redraw() || message_visible != app.get_message().is_some();
+        if redraw || last_draw.elapsed() >= Duration::from_secs(30) {
+            redraw = false;
+            message_visible = app.get_message().is_some();
+            last_draw = Instant::now();
+            let draw_started = std::time::Instant::now();
+            terminal.draw(|frame| {
+                ui::draw(frame, &mut app);
+            })?;
+            app.perf.record("draw", draw_started.elapsed());
+        }
 
         // Exit check
         if app.should_quit {
@@ -123,6 +132,7 @@ fn main() -> Result<()> {
             tracing::trace!(raw_count, retained_count, "input batch normalized");
         }
         if !events.is_empty() {
+            redraw = true;
             let events_started = std::time::Instant::now();
             for event in events {
                 match event {
@@ -160,6 +170,7 @@ fn main() -> Result<()> {
         // Process pending debug commands
         if let Some(rx) = &debug_rx {
             while let Ok(command) = rx.try_recv() {
+                redraw = true;
                 let size = terminal.size()?;
                 let response = debug_server::handle_request(
                     &mut app,
@@ -172,6 +183,7 @@ fn main() -> Result<()> {
         }
 
         if let Some(request) = app.workspace.external.take() {
+            redraw = true;
             // Prepare before surrendering the terminal so validation errors remain in the TUI.
             match request.command(&app.repo.repo) {
                 Err(error) => {
@@ -213,7 +225,9 @@ fn main() -> Result<()> {
             }
         }
 
+        let busy = app.workspace.busy();
         app.workspace_tick();
+        redraw |= busy != app.workspace.busy();
         app.update_diff_cache();
         let allow_repository_refresh = last_user_input.elapsed() >= MAINTENANCE_IDLE_PERIOD;
         app.update_fetch_status(allow_repository_refresh && !app.workspace.busy());

@@ -51,19 +51,32 @@ struct PreviewKey {
     staged: bool,
 }
 
+/// Modification time, size and (on Unix) inode change time. The last one also
+/// catches chmod and a replacement that keeps the size and modification time.
+type FileStamp = (SystemTime, u64, (i64, i64));
+
 /// Changes to HEAD, the index, or any listed working file invalidate its preview.
 #[derive(PartialEq, Eq)]
 struct WorkingFilesVersion {
     head: Option<Oid>,
-    index: Option<(SystemTime, u64)>,
-    files: Vec<Option<(SystemTime, u64)>>,
+    index: Option<FileStamp>,
+    files: Vec<Option<FileStamp>>,
 }
 
 impl WorkingFilesVersion {
     fn capture(repo: &Repository, files: &[FileRow]) -> Result<Self> {
-        fn stamp(path: &std::path::Path) -> Result<Option<(SystemTime, u64)>> {
+        fn stamp(path: &std::path::Path) -> Result<Option<FileStamp>> {
             match std::fs::symlink_metadata(path) {
-                Ok(meta) => Ok(Some((meta.modified()?, meta.len()))),
+                Ok(meta) => {
+                    #[cfg(unix)]
+                    let changed = {
+                        use std::os::unix::fs::MetadataExt;
+                        (meta.ctime(), meta.ctime_nsec())
+                    };
+                    #[cfg(not(unix))]
+                    let changed = (0, 0);
+                    Ok(Some((meta.modified()?, meta.len(), changed)))
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error.into()),
             }
@@ -99,6 +112,8 @@ pub struct Workspace {
     pub stash_rect: Rect,
     pub stash_preview: Option<Oid>,
     stashes_loaded: bool,
+    stash_log_time: Option<SystemTime>,
+    operation: Option<crate::git::recovery::Kind>,
     pub files: Vec<FileRow>,
     pub stats: Option<crate::git::CommitDiffInfo>,
     stats_paths: HashMap<PathBuf, usize>,
@@ -126,6 +141,7 @@ pub struct Workspace {
     pub commit_error: Option<String>,
     revision: u64,
     loaded: bool,
+    refreshed_files: Option<Vec<FileRow>>,
     files_commit: Option<Oid>,
     files_version: Option<WorkingFilesVersion>,
     preview_key: Option<PreviewKey>,
@@ -135,6 +151,9 @@ pub struct Workspace {
 }
 
 pub fn working_files(repo: &Repository) -> Result<Vec<FileRow>> {
+    if repo.is_bare() {
+        return Ok(Vec::new());
+    }
     let mut opts = StatusOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -376,7 +395,7 @@ impl Workspace {
     }
 
     /// Commit statistics are immutable; worktree statistics follow the refresh revision.
-    fn update_stats(&mut self, repo_path: &str) -> Option<String> {
+    fn update_stats(&mut self, repo_path: &str, redraw: &mut bool) -> Option<String> {
         let key = (
             self.commit,
             if self.commit.is_some() {
@@ -400,6 +419,7 @@ impl Workspace {
                 return None;
             }
             self.stats_due = None;
+            *redraw = true;
             let path = repo_path.to_owned();
             let (tx, rx) = mpsc::channel();
             self.stats_rx = Some(rx);
@@ -421,6 +441,7 @@ impl Workspace {
             }
         };
         self.stats_rx = None;
+        *redraw = true;
         match result {
             Ok(stats) => {
                 self.stats_paths = stats
@@ -440,14 +461,42 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn refresh_files(&mut self) {
+    pub(crate) fn apply_status(&mut self, files: Vec<FileRow>) {
+        self.refreshed_files = Some(files);
+        if self.commit.is_none() {
+            self.loaded = false;
+        }
+    }
+
+    pub(crate) fn refresh_metadata(&mut self, repo: &Repository) -> bool {
+        // Dropping an older stash changes the reflog without moving refs/stash.
+        let mut git_dir = repo.path().to_owned();
+        if repo.is_worktree() {
+            if let Ok(common) = std::fs::read_to_string(git_dir.join("commondir")) {
+                git_dir.push(common.trim_end());
+            }
+        }
+        let log_time = std::fs::metadata(git_dir.join("logs/refs/stash"))
+            .and_then(|m| m.modified())
+            .ok();
+        let operation = crate::git::recovery::kind(repo);
+        let changed = self.stash_log_time != log_time;
+        self.stashes_loaded &= !changed;
+        self.stash_log_time = log_time;
+        let operation_changed = self.operation != operation;
+        self.operation = operation;
+        changed || operation_changed
+    }
+
+    pub(crate) fn refresh_refs(&mut self) {
         self.tabs.invalidate();
         self.stashes_loaded = false;
-        self.loaded = false;
     }
 
     pub fn invalidate(&mut self) {
-        self.refresh_files();
+        self.refresh_refs();
+        self.refreshed_files = None;
+        self.loaded = false;
         self.revision = self.revision.wrapping_add(1);
     }
     pub(crate) fn load_files(&mut self, repo: &Repository) -> Result<()> {
@@ -462,7 +511,10 @@ impl Workspace {
         let same = self.files_commit == self.commit;
         let files = match self.commit {
             Some(oid) => commit_files(repo, oid)?,
-            None => working_files(repo)?,
+            None => match self.refreshed_files.take() {
+                Some(files) => files,
+                None => working_files(repo)?,
+            },
         };
         if self.commit.is_none() {
             let version = WorkingFilesVersion::capture(repo, &files)?;
@@ -558,7 +610,9 @@ impl App {
                 self.set_message(e.to_string());
             }
         }
+        let revision = self.workspace.revision;
         if let Err(e) = self.workspace.load_files(&self.repo.repo) {
+            self.redraw = true;
             self.workspace.files.clear();
             self.workspace.loaded = true;
             self.workspace.preview = e.to_string();
@@ -566,7 +620,11 @@ impl App {
                 crate::ui::patch::PatchView::build(&self.workspace.preview, None);
             return;
         }
-        if let Some(error) = self.workspace.update_stats(&self.repo_path) {
+        self.redraw |= revision != self.workspace.revision;
+        if let Some(error) = self
+            .workspace
+            .update_stats(&self.repo_path, &mut self.redraw)
+        {
             self.set_message(error);
         }
         if !self.composing() {
@@ -629,6 +687,7 @@ impl App {
         if let Some(rx) = &self.workspace.preview_rx {
             match rx.try_recv() {
                 Ok((received, result)) => {
+                    self.redraw = true;
                     self.workspace.preview_rx = None;
                     if received == key {
                         let (text, patch) = result.unwrap_or_else(|e| {
@@ -652,6 +711,7 @@ impl App {
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    self.redraw = true;
                     self.workspace.preview_rx = None;
                     self.workspace.preview = crate::tr!("Diff worker stopped").into();
                     self.workspace.patch =

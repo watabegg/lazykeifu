@@ -983,3 +983,53 @@ fn from_working_tree_deleted_text_then_recreated_binary_shows_zero_lines() {
     assert_eq!(diff.total_insertions, 0);
     assert_eq!(diff.total_deletions, 0);
 }
+
+#[test]
+fn staged_only_and_rename_keep_head_to_worktree_line_counts() {
+    let (dir, repo) = init_repo();
+    let mut index = repo.index().unwrap();
+    fs::write(dir.path().join("tracked.txt"), "one\ntwo\n").unwrap();
+    index.add_path(Path::new("tracked.txt")).unwrap();
+    index.write().unwrap();
+    let diff = CommitDiffInfo::all_working_files(&repo).unwrap();
+    assert_eq!((diff.total_insertions, diff.total_deletions), (2, 1));
+    assert_eq!((diff.files[0].insertions, diff.files[0].deletions), (2, 1));
+
+    fs::remove_file(dir.path().join("tracked.txt")).unwrap();
+    fs::write(dir.path().join("renamed.txt"), "tracked\n").unwrap();
+    index.remove_path(Path::new("tracked.txt")).unwrap();
+    index.add_path(Path::new("renamed.txt")).unwrap();
+    index.write().unwrap();
+    let diff = CommitDiffInfo::from_working_tree(&repo).unwrap();
+    assert_eq!((diff.total_insertions, diff.total_deletions), (1, 1));
+    assert_eq!(diff.total_files, 2);
+    for (name, lines) in [("tracked.txt", (0, 1)), ("renamed.txt", (1, 0))] {
+        let file = diff
+            .files
+            .iter()
+            .find(|f| f.path == Path::new(name))
+            .unwrap();
+        assert_eq!((file.insertions, file.deletions), lines);
+    }
+}
+
+#[test]
+fn staged_before_first_commit_counts_text_and_binary() {
+    let (dir, repo) = init_unborn_repo();
+    let mut index = repo.index().unwrap();
+    for (name, content) in [("text", "one\ntwo"), ("binary", "a\0b")] {
+        fs::write(dir.path().join(name), content).unwrap();
+        index.add_path(Path::new(name)).unwrap();
+    }
+    index.write().unwrap();
+    let diff = CommitDiffInfo::all_working_files(&repo).unwrap();
+    assert_eq!((diff.total_insertions, diff.total_deletions), (2, 0));
+    assert_eq!(diff.total_files, 2);
+    let binary = diff
+        .files
+        .iter()
+        .find(|f| f.path == Path::new("binary"))
+        .unwrap();
+    assert!(binary.is_binary);
+    assert_eq!((binary.insertions, binary.deletions), (0, 0));
+}
